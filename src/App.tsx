@@ -85,7 +85,7 @@ export default function App() {
 
   return (
     <>
-      <div className="no-print h-[100dvh] w-screen flex flex-col overflow-hidden bg-slate-50">
+      <div className="no-print fixed inset-0 flex flex-col overflow-hidden bg-slate-50">
         <TopHeader
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenExport={() => setExportOpen(true)}
