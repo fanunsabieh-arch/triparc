@@ -94,27 +94,27 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   return (
     <header className="no-print safe-top shrink-0 bg-white border-b border-slate-200 z-30">
-      <div className="h-12 px-3 sm:px-4 flex items-center justify-between gap-2">
-      {/* Left: Brand & Trip Selector */}
-      <div className="flex items-center gap-2.5 min-w-0">
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-sm">
-            <Compass className="w-4 h-4" />
+      <div className="h-10 sm:h-12 px-2.5 sm:px-4 flex items-center justify-between gap-2">
+        {/* Left: Brand & Trip Selector */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-sm">
+              <Compass className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </div>
+            <span className="font-bold text-sm tracking-tight text-slate-900 hidden md:inline">
+              拾途
+            </span>
           </div>
-          <span className="font-bold text-sm tracking-tight text-slate-900 hidden md:inline">
-            拾途
-          </span>
-        </div>
 
-        <span className="text-slate-300 hidden md:inline">/</span>
+          <span className="text-slate-300 hidden md:inline">/</span>
 
-        {/* Trip Switcher Dropdown */}
-        <div className="relative" ref={menuRef}>
-          <button
-            type="button"
-            onClick={() => setMenuOpen((o) => !o)}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-100 text-sm font-semibold text-slate-800 transition max-w-[200px] sm:max-w-[260px] cursor-pointer"
-          >
+          {/* Trip Switcher Dropdown */}
+          <div className="relative" ref={menuRef}>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((o) => !o)}
+              className="flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg hover:bg-slate-100 text-[13px] sm:text-sm font-semibold text-slate-800 transition max-w-[190px] sm:max-w-[260px] cursor-pointer"
+            >
             <span className="truncate">{trip.title}</span>
             <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
           </button>
@@ -285,7 +285,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         <button
           type="button"
           onClick={onOpenShare}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition cursor-pointer"
+          className="flex items-center gap-1 px-2.5 py-1 sm:py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition cursor-pointer"
           title="分享行程链接、二维码、长图海报或微信文字版给好友"
         >
           <Share2 className="w-3.5 h-3.5" />
@@ -295,7 +295,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         <button
           type="button"
           onClick={onOpenSettings}
-          className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 border border-slate-200/80 transition cursor-pointer"
+          className="flex items-center gap-1.5 px-1.5 sm:px-2 py-1 sm:py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 border border-slate-200/80 transition cursor-pointer"
           title="汇率、安装到手机桌面与 Geoapify API Key 设置"
         >
           {geoapifyApiKey ? (

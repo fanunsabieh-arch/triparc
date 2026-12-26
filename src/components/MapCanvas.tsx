@@ -878,19 +878,19 @@ export const MapCanvas: React.FC<{
         </div>
       </div>
 
-      {/* Top-Right: Map Utility Controls (vertical icon stack on phone, horizontal row on desktop) */}
+      {/* Top-Right: Map Utility Controls (32px square icons on phone matching top-left pill height) */}
       <div className="absolute top-2.5 right-2.5 sm:top-3 sm:right-3 z-10 flex flex-col sm:flex-row items-end sm:items-center gap-1.5">
         <button
           type="button"
           onClick={() => setIsPickingOnMap(!isPickingOnMap)}
-          className={`flex items-center justify-center gap-1.5 w-9 h-9 sm:w-auto sm:h-auto sm:px-2.5 sm:py-1.5 rounded-xl text-xs font-medium shadow-md border transition backdrop-blur-md cursor-pointer ${
+          className={`flex items-center justify-center gap-1.5 w-8 h-8 sm:w-auto sm:h-auto sm:px-2.5 sm:py-1.5 rounded-xl text-xs font-medium shadow-md border transition backdrop-blur-md cursor-pointer ${
             isPickingOnMap
               ? 'bg-emerald-600 text-white border-emerald-700'
               : 'bg-white/92 text-slate-700 border-slate-200/80 hover:bg-white'
           }`}
           title="在地图上点击任意位置快速添加地点"
         >
-          <Crosshair className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+          <Crosshair className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">
             {isPickingOnMap ? '选点中…' : '地图选点'}
           </span>
@@ -901,20 +901,20 @@ export const MapCanvas: React.FC<{
           onClick={() =>
             setMapStyle(mapStyle === 'liberty' ? 'positron' : 'liberty')
           }
-          className="flex items-center justify-center gap-1.5 w-9 h-9 sm:w-auto sm:h-auto sm:px-2.5 sm:py-1.5 rounded-xl text-xs font-medium bg-white/92 hover:bg-white text-slate-700 shadow-md border border-slate-200/80 transition backdrop-blur-md cursor-pointer"
+          className="flex items-center justify-center gap-1.5 w-8 h-8 sm:w-auto sm:h-auto sm:px-2.5 sm:py-1.5 rounded-xl text-xs font-medium bg-white/92 hover:bg-white text-slate-700 shadow-md border border-slate-200/80 transition backdrop-blur-md cursor-pointer"
           title="切换底图风格（Liberty 立体 / Positron 浅色极简）"
         >
-          <Layers className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-indigo-600" />
+          <Layers className="w-3.5 h-3.5 text-indigo-600" />
           <span className="hidden md:inline">{MAP_STYLES[mapStyle].label}</span>
         </button>
 
         <button
           type="button"
           onClick={() => triggerFitBounds()}
-          className="flex items-center justify-center w-9 h-9 sm:w-auto sm:h-auto sm:p-1.5 rounded-xl bg-white/92 hover:bg-white text-slate-700 shadow-md border border-slate-200/80 transition backdrop-blur-md cursor-pointer"
+          className="flex items-center justify-center w-8 h-8 sm:w-auto sm:h-auto sm:p-1.5 rounded-xl bg-white/92 hover:bg-white text-slate-700 shadow-md border border-slate-200/80 transition backdrop-blur-md cursor-pointer"
           title="缩放聚焦当前视图所有地点"
         >
-          <Maximize2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+          <Maximize2 className="w-3.5 h-3.5" />
         </button>
 
         <button

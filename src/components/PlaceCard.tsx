@@ -139,7 +139,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                 : 'bg-white border-slate-200/90 hover:border-slate-300 hover:shadow-xs'
       } ${flashing ? 'card-highlight-flash' : ''}`}
     >
-      <div className="flex items-start gap-2 p-2.5">
+      <div className="flex items-start gap-2 p-2 sm:p-2.5">
         {/* Drag Handle + Sequence/PlanB/Category Marker */}
         <div className="flex items-center gap-1 pt-0.5 shrink-0">
           <button
@@ -284,7 +284,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           </div>
 
           {/* Metadata Badges Row */}
-          <div className="mt-1.5 flex items-center gap-2 flex-wrap text-[11px] text-slate-500">
+          <div className="mt-1 sm:mt-1.5 flex items-center gap-2 flex-wrap text-[11px] text-slate-500">
             <span className="inline-flex items-center gap-1 tabular-nums">
               <Clock className="w-3 h-3 text-slate-400" />
               {formatDuration(place.stayMinutes)}
@@ -334,7 +334,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
 
           {/* External Maps Quick Launch Row */}
           <div
-            className="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap"
+            className="mt-1.5 sm:mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-1.5 flex-wrap">

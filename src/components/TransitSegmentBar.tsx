@@ -61,6 +61,7 @@ export const TransitSegmentBar: React.FC<TransitSegmentBarProps> = ({
 
   const transit = from.transitToNext;
   const [editingDuration, setEditingDuration] = useState(false);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [draftMinutes, setDraftMinutes] = useState(
     String(transit?.durationMinutes ?? 15)
   );
@@ -113,24 +114,44 @@ export const TransitSegmentBar: React.FC<TransitSegmentBarProps> = ({
       />
 
       <div className="flex-1 min-w-0 flex items-center justify-between gap-2 flex-wrap bg-slate-100/80 hover:bg-slate-100 border border-slate-200/70 rounded-lg px-2.5 py-1 text-[11px] text-slate-600 transition">
-        {/* Left: Mode selector + Distance + Duration */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex items-center gap-1">
-            <ModeIcon className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-            <select
+        {/* Left: Mode selector (custom button so iOS mobile never enlarges font-size to 16px) + Distance + Duration */}
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+          <div className="relative inline-flex items-center">
+            <button
+              type="button"
               aria-label="选择交通方式"
-              value={transit.mode}
-              onChange={(e) =>
-                updateTransitMode(dayId, from.id, e.target.value as TransitMode)
-              }
-              className="bg-transparent font-medium text-slate-700 focus:outline-none cursor-pointer pr-0.5"
+              onClick={() => setModeMenuOpen((v) => !v)}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/80 hover:bg-white border border-slate-200/70 font-medium text-slate-700 text-[11px] cursor-pointer transition"
             >
-              {(Object.keys(TRANSIT_MODE_META) as TransitMode[]).map((m) => (
-                <option key={m} value={m}>
-                  {TRANSIT_MODE_META[m].label}
-                </option>
-              ))}
-            </select>
+              <ModeIcon className="w-3 h-3 text-slate-500 shrink-0" />
+              <span>{TRANSIT_MODE_META[transit.mode].shortLabel}</span>
+            </button>
+            {modeMenuOpen && (
+              <div className="absolute left-0 top-full mt-1 z-30 bg-white rounded-xl shadow-lg border border-slate-200 p-1 flex items-center gap-0.5 whitespace-nowrap">
+                {(Object.keys(TRANSIT_MODE_META) as TransitMode[]).map((m) => {
+                  const Icon = MODE_ICONS[m];
+                  const active = transit.mode === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => {
+                        updateTransitMode(dayId, from.id, m);
+                        setModeMenuOpen(false);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition ${
+                        active
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Icon className="w-3 h-3" />
+                      {TRANSIT_MODE_META[m].shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <span className="text-slate-300">·</span>
