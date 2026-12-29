@@ -1,13 +1,18 @@
 import { Trip, DAY_COLORS, createDefaultExchangeRates } from '../types/trip';
 import { syncDayTransits } from '../utils/geo';
 
+export const DEMO_TOKYO_TRIP_UUID = '11111111-1111-4111-8111-111111111111';
+
 export function createSeedTrips(): Trip[] {
+  const seedTs = Date.parse('2026-04-01T00:00:00.000Z');
   const tokyoTrip: Trip = {
-    id: 'trip-tokyo-demo',
+    id: DEMO_TOKYO_TRIP_UUID,
     title: '东京三日经典漫游',
     startDate: '2026-04-10',
     baseCurrency: 'CNY',
     exchangeRates: createDefaultExchangeRates('CNY'),
+    createdAt: seedTs,
+    updatedAt: seedTs,
     days: [
       {
         id: 'day-tokyo-1',

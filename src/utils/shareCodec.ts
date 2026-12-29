@@ -15,9 +15,11 @@ import {
   convertToBaseCurrency,
   formatDistance,
   formatDuration,
+  haversineDistanceMeters,
+  suggestTransitMode,
   syncDayTransits,
 } from './geo';
-import { generateId } from '../store/useTripStore';
+import { generateId, generateTripUuid } from '../store/useTripStore';
 
 const CAT_LIST: PlaceCategory[] = [
   'attraction',
@@ -31,7 +33,10 @@ const BOOK_LIST: BookingStatus[] = ['none', 'todo', 'booked'];
 const CUR_LIST: CurrencyCode[] = ['CNY', 'JPY', 'KRW', 'USD', 'EUR'];
 const MODE_LIST: TransitMode[] = ['walk', 'transit', 'drive', 'flight'];
 
-// Legacy v1 object shapes (kept for backward decoding compatibility)
+// =============================================================================
+// Legacy v1 & v2 Types (retained for full backward decoding & non-CompressionStream fallback)
+// =============================================================================
+
 interface CompactPlaceV1 {
   n: string;
   ln?: string;
@@ -60,23 +65,236 @@ interface CompactTripV1 {
   w?: CompactPlaceV1[];
 }
 
-/**
- * Compact Tuple v2 place array:
- * [0: name, 1: lat, 2: lng, 3: catIdx, 4: stayMin, 5: bookIdx, 6: cost, 7: curIdx,
- *  8: localName, 9: openHours, 10: notes, 11: url, 12: isPlanB(0|1), 13: modeIdx, 14: manualDur]
- * Trailing empty/default slots are trimmed to minimize URL & QR length.
- */
 type PlaceTupleV2 = Array<string | number>;
 type DayTupleV2 = [string, string, PlaceTupleV2[]];
 type TripTupleV2 = [
   2,
-  string, // title
-  string, // startDate
-  number, // baseCurrencyIdx
-  Record<string, number> | 0, // custom exchangeRates or 0
-  DayTupleV2[], // days
-  PlaceTupleV2[]?, // wishlist (omitted if empty or lite)
+  string,
+  string,
+  number,
+  Record<string, number> | 0,
+  DayTupleV2[],
+  PlaceTupleV2[]?,
 ];
+
+// =============================================================================
+// v3 Ultra-Compact Schema (`#share=d3.<base64url>`)
+// - Coordinates: integer × 1e5, delta-encoded from previous point (1st point is absolute)
+// - Small enums bit-packed into a single integer `flags`:
+//     bits 0..2  : category index (0..5)
+//     bits 3..4  : bookingStatus index (0..2)
+//     bit  5     : isPlanB (0|1)
+//     bits 6..8  : transitMode (0=auto/none, 1=walk, 2=transit, 3=drive, 4=flight)
+//     bits 9..11 : currency (0=same as baseCurrency, 1..5=CUR_LIST[v-1])
+// - Positional array tuple (zero per-place object key overhead; trailing empty/0 trimmed):
+//     [0: name, 1: dLat, 2: dLng, 3: flags, 4: localName, 5: stayMin(!=60 ? m : 0),
+//      6: cost, 7: manualTransitDur, 8: notes, 9: openHours, 10: url(https:// stripped)]
+// - Top-level short-key object `{ t, s, b?, r?, d, w? }` with YYYYMMDD integer startDate.
+// - Default day titles ("第 N 天行程"), default colors, internal IDs, timestamps,
+//   routeGeoJson, and default exchange rates are omitted and restored on decode.
+// =============================================================================
+
+type PlaceTupleV3 = Array<string | number>;
+
+type DayTupleV3 =
+  | [string, PlaceTupleV3[]]
+  | [string, PlaceTupleV3[], string];
+
+interface CompactTripV3 {
+  t: string; // title
+  s: number | string; // startDate YYYYMMDD int (or string fallback)
+  b?: number; // baseCurrencyIdx (omit if 0 = CNY)
+  r?: Record<string, number>; // non-default exchangeRates
+  d: DayTupleV3[]; // days
+  w?: PlaceTupleV3[]; // wishlist (omitted when empty or lite)
+}
+
+function packDateV3(iso: string): number | string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso;
+  return Number(`${m[1]}${m[2]}${m[3]}`);
+}
+
+function unpackDateV3(val: number | string | undefined): string {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    const s = String(Math.trunc(val));
+    if (s.length === 8) {
+      return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+    }
+  }
+  if (typeof val === 'string' && val.trim()) return val.trim();
+  return new Date().toISOString().slice(0, 10);
+}
+
+function packUrlV3(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('https://')) return trimmed.slice(8);
+  if (trimmed.startsWith('http://')) return `^${trimmed.slice(7)}`;
+  return trimmed;
+}
+
+function unpackUrlV3(packed: string | undefined): string {
+  if (!packed) return '';
+  if (packed.startsWith('^')) return `http://${packed.slice(1)}`;
+  if (/^[a-z]+:\/\//i.test(packed)) return packed;
+  return `https://${packed}`;
+}
+
+function packPlaceV3(
+  p: PlaceItem,
+  nextMain: PlaceItem | undefined,
+  baseCurIdx: number,
+  lite: boolean,
+  coordState: { lastLat: number; lastLng: number; hasAnchor: boolean }
+): PlaceTupleV3 {
+  const latInt = Math.round(p.lat * 1e5);
+  const lngInt = Math.round(p.lng * 1e5);
+
+  const dLat = coordState.hasAnchor ? latInt - coordState.lastLat : latInt;
+  const dLng = coordState.hasAnchor ? lngInt - coordState.lastLng : lngInt;
+  coordState.lastLat = latInt;
+  coordState.lastLng = lngInt;
+  coordState.hasAnchor = true;
+
+  const catIdx = Math.max(0, CAT_LIST.indexOf(p.category));
+  const bookIdx = Math.max(0, BOOK_LIST.indexOf(p.bookingStatus));
+  const planBBit = p.isPlanB ? 1 : 0;
+
+  let modeCode = 0;
+  let manualDur = 0;
+  if (!p.isPlanB && nextMain && p.transitToNext) {
+    const straight = haversineDistanceMeters(p.lat, p.lng, nextMain.lat, nextMain.lng);
+    const autoMode = suggestTransitMode(straight);
+    if (p.transitToNext.mode !== autoMode || p.transitToNext.isManualOverride) {
+      const mIdx = MODE_LIST.indexOf(p.transitToNext.mode);
+      if (mIdx >= 0) modeCode = mIdx + 1;
+    }
+    if (p.transitToNext.isManualOverride && p.transitToNext.durationMinutes > 0) {
+      manualDur = Math.round(p.transitToNext.durationMinutes);
+    }
+  }
+
+  let curCode = 0;
+  if (p.cost > 0) {
+    const curIdx = CUR_LIST.indexOf(p.currency);
+    if (curIdx >= 0 && curIdx !== baseCurIdx) {
+      curCode = curIdx + 1;
+    }
+  }
+
+  const flags =
+    (catIdx & 0x7) |
+    ((bookIdx & 0x3) << 3) |
+    ((planBBit & 0x1) << 5) |
+    ((modeCode & 0x7) << 6) |
+    ((curCode & 0x7) << 9);
+
+  const localName =
+    p.localName && p.localName.trim() && p.localName.trim() !== p.name.trim()
+      ? p.localName.trim()
+      : '';
+  const staySlot =
+    p.stayMinutes === 60 ? 0 : p.stayMinutes === 0 ? -1 : Math.round(p.stayMinutes);
+  const costSlot = p.cost > 0 ? p.cost : 0;
+
+  const tuple: PlaceTupleV3 = [
+    p.name,
+    dLat,
+    dLng,
+    flags,
+    localName,
+    staySlot,
+    costSlot,
+    manualDur,
+    lite ? '' : p.notes?.trim() || '',
+    lite ? '' : p.openingHoursNote?.trim() || '',
+    lite ? '' : p.externalUrl?.trim() ? packUrlV3(p.externalUrl) : '',
+  ];
+
+  // Trim trailing empty strings and zero defaults so lite & sparse places stay tiny
+  while (tuple.length > 3) {
+    const last = tuple[tuple.length - 1];
+    if (last === '' || last === 0) {
+      tuple.pop();
+    } else {
+      break;
+    }
+  }
+
+  return tuple;
+}
+
+function unpackPlaceV3(
+  tuple: PlaceTupleV3,
+  baseCurrency: CurrencyCode,
+  coordState: { lastLat: number; lastLng: number; hasAnchor: boolean }
+): PlaceItem {
+  const name = String(tuple[0] || '未命名地点');
+  const rawLat = Number(tuple[1] ?? 0);
+  const rawLng = Number(tuple[2] ?? 0);
+
+  const latInt = coordState.hasAnchor ? coordState.lastLat + rawLat : rawLat;
+  const lngInt = coordState.hasAnchor ? coordState.lastLng + rawLng : rawLng;
+  coordState.lastLat = latInt;
+  coordState.lastLng = lngInt;
+  coordState.hasAnchor = true;
+
+  const flags = Number(tuple[3] ?? 0);
+  const catIdx = flags & 0x7;
+  const bookIdx = (flags >> 3) & 0x3;
+  const isPlanB = ((flags >> 5) & 0x1) === 1;
+  const modeCode = (flags >> 6) & 0x7;
+  const curCode = (flags >> 9) & 0x7;
+
+  const currency =
+    curCode >= 1 && CUR_LIST[curCode - 1] ? CUR_LIST[curCode - 1] : baseCurrency;
+
+  const localName = tuple[4] ? String(tuple[4]) : '';
+  const stayRaw = Number(tuple[5] ?? 0);
+  const costRaw = Number(tuple[6] ?? 0);
+  const manualDurRaw = Number(tuple[7] ?? 0);
+  const notes = tuple[8] ? String(tuple[8]) : '';
+  const openingHoursNote = tuple[9] ? String(tuple[9]) : '';
+  const externalUrl = tuple[10] ? unpackUrlV3(String(tuple[10])) : '';
+
+  const item: PlaceItem = {
+    id: generateId('place'),
+    name,
+    localName,
+    lat: latInt / 1e5,
+    lng: lngInt / 1e5,
+    category: CAT_LIST[catIdx] ?? 'attraction',
+    stayMinutes:
+      stayRaw === -1 ? 0 : Number.isFinite(stayRaw) && stayRaw > 0 ? stayRaw : 60,
+    openingHoursNote,
+    bookingStatus: BOOK_LIST[bookIdx] ?? 'none',
+    cost: Number.isFinite(costRaw) && costRaw > 0 ? costRaw : 0,
+    currency,
+    notes,
+    externalUrl,
+    isPlanB,
+  };
+
+  if (!isPlanB && modeCode >= 1 && MODE_LIST[modeCode - 1]) {
+    const manualDur =
+      Number.isFinite(manualDurRaw) && manualDurRaw > 0
+        ? Math.round(manualDurRaw)
+        : 0;
+    item.transitToNext = {
+      mode: MODE_LIST[modeCode - 1],
+      durationMinutes: manualDur > 0 ? manualDur : 15,
+      distanceMeters: 0,
+      isManualOverride: manualDur > 0,
+    };
+  }
+
+  return item;
+}
+
+// =============================================================================
+// Legacy v2 & v1 Packers / Unpackers
+// =============================================================================
 
 function packPlaceV2(
   p: PlaceItem,
@@ -113,7 +331,6 @@ function packPlaceV2(
     manualDur,
   ];
 
-  // Trim trailing empty/default fields
   while (tuple.length > 3) {
     const last = tuple[tuple.length - 1];
     if (last === '' || last === 0 || last === -1) {
@@ -123,6 +340,39 @@ function packPlaceV2(
     }
   }
   return tuple;
+}
+
+function buildV2Payload(trip: Trip, lite: boolean): TripTupleV2 {
+  const baseCurIdx = Math.max(0, CUR_LIST.indexOf(trip.baseCurrency));
+  const defaultRates = createDefaultExchangeRates(trip.baseCurrency);
+
+  const customRates: Record<string, number> = {};
+  for (const c of CUR_LIST) {
+    if (c !== trip.baseCurrency && trip.exchangeRates[c] !== defaultRates[c]) {
+      customRates[c] = trip.exchangeRates[c];
+    }
+  }
+
+  const daysTuple: DayTupleV2[] = trip.days.map((day, idx) => [
+    day.title,
+    day.color !== DAY_COLORS[idx % DAY_COLORS.length] ? day.color : '',
+    day.items.map((p) => packPlaceV2(p, baseCurIdx, lite)),
+  ]);
+
+  const payloadObj: TripTupleV2 = [
+    2,
+    trip.title,
+    trip.startDate,
+    baseCurIdx,
+    Object.keys(customRates).length > 0 ? customRates : 0,
+    daysTuple,
+  ];
+
+  if (!lite && trip.wishlist.length > 0) {
+    payloadObj.push(trip.wishlist.map((p) => packPlaceV2(p, baseCurIdx, false)));
+  }
+
+  return payloadObj;
 }
 
 function unpackPlaceV2(
@@ -215,6 +465,72 @@ function unpackPlaceV1(
   return item;
 }
 
+// =============================================================================
+// Base64url + CJK-2B Compact String Coding + deflate-raw Compression Primitives
+// =============================================================================
+
+/**
+ * Lossless compact byte codec for JSON strings containing CJK/Japanese text:
+ * - ASCII 0x00..0x7F         -> 1 byte  (preserves JSON syntax & digits compactly)
+ * - CJK U+4E00..U+9FFF       -> 2 bytes (0x80..0xD1 + low byte; saves 33% vs UTF-8's 3 bytes)
+ * - Kana/CJK Punct U+3000..33FF -> 2 bytes (0xD2..0xD5 + low byte)
+ * - Fullwidth U+FF00..U+FFEF -> 2 bytes (0xD6 + low byte)
+ * - Any other UTF-16 unit    -> 3 bytes (0xFF + hi + lo; lossless for Emoji/Hangul/Latin-Ext)
+ * Prefixed with 0x01 so the decoder seamlessly accepts both standard UTF-8 JSON ('{' / '[') and CJK-2B.
+ */
+function encodeCompactCjkJson(jsonStr: string): Uint8Array {
+  const out: number[] = [0x01];
+  for (let i = 0; i < jsonStr.length; i++) {
+    const cp = jsonStr.charCodeAt(i);
+    if (cp < 0x80) {
+      out.push(cp);
+    } else if (cp >= 0x4e00 && cp <= 0x9fff) {
+      const off = cp - 0x4e00;
+      out.push(0x80 + (off >> 8), off & 0xff);
+    } else if (cp >= 0x3000 && cp <= 0x33ff) {
+      const off = cp - 0x3000;
+      out.push(0xd2 + (off >> 8), off & 0xff);
+    } else if (cp >= 0xff00 && cp <= 0xffef) {
+      out.push(0xd6, cp - 0xff00);
+    } else {
+      out.push(0xff, cp >> 8, cp & 0xff);
+    }
+  }
+  return new Uint8Array(out);
+}
+
+function decodeCompactCjkJson(bytes: Uint8Array): string {
+  if (bytes.length === 0 || bytes[0] !== 0x01) {
+    return new TextDecoder().decode(bytes);
+  }
+  const codes: number[] = [];
+  let i = 1;
+  while (i < bytes.length) {
+    const b = bytes[i++];
+    if (b < 0x80) {
+      codes.push(b);
+    } else if (b <= 0xd1 && i < bytes.length) {
+      codes.push(0x4e00 + (((b - 0x80) << 8) | bytes[i++]));
+    } else if (b <= 0xd5 && i < bytes.length) {
+      codes.push(0x3000 + (((b - 0xd2) << 8) | bytes[i++]));
+    } else if (b === 0xd6 && i < bytes.length) {
+      codes.push(0xff00 + bytes[i++]);
+    } else if (b === 0xff && i + 1 < bytes.length) {
+      const hi = bytes[i++];
+      const lo = bytes[i++];
+      codes.push((hi << 8) | lo);
+    } else {
+      throw new Error('分享链接 (v3) 编码损坏');
+    }
+  }
+  let result = '';
+  const chunkSize = 0x8000;
+  for (let off = 0; off < codes.length; off += chunkSize) {
+    result += String.fromCharCode(...codes.slice(off, off + chunkSize));
+  }
+  return result;
+}
+
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
   const chunkSize = 0x8000;
@@ -283,15 +599,31 @@ async function decompressDeflateRaw(data: Uint8Array): Promise<Uint8Array> {
   }
 }
 
+// =============================================================================
+// Public Encode / Decode API
+// =============================================================================
+
 /**
- * Encode a Trip into a compact Tuple v2 share token (`d2.<b64url>` or `u2.<b64url>`).
- * When `lite: true`, omits verbose notes/openingHours/wishlist so QR codes remain crisp & fast-scanning.
+ * Encode a Trip into a v3 compressed share token (`d3.<base64url>`).
+ * Automatically falls back to legacy v2 (`u2.<base64url>`) without throwing if
+ * CompressionStream is unavailable on older browsers.
  */
 export async function encodeTripToShareToken(
   trip: Trip,
-  options: { lite?: boolean } = {}
+  options: { lite?: boolean; forceV2?: boolean } = {}
 ): Promise<string> {
   const lite = Boolean(options.lite);
+
+  // Explicit v2 mode (for testing or fallback)
+  if (options.forceV2) {
+    const v2Bytes = new TextEncoder().encode(JSON.stringify(buildV2Payload(trip, lite)));
+    const comp = await compressDeflateRaw(v2Bytes);
+    if (comp && comp.length < v2Bytes.length) {
+      return `d2.${bytesToBase64Url(comp)}`;
+    }
+    return `u2.${bytesToBase64Url(v2Bytes)}`;
+  }
+
   const baseCurIdx = Math.max(0, CUR_LIST.indexOf(trip.baseCurrency));
   const defaultRates = createDefaultExchangeRates(trip.baseCurrency);
 
@@ -302,31 +634,68 @@ export async function encodeTripToShareToken(
     }
   }
 
-  const daysTuple: DayTupleV2[] = trip.days.map((day, idx) => [
-    day.title,
-    day.color !== DAY_COLORS[idx % DAY_COLORS.length] ? day.color : '',
-    day.items.map((p) => packPlaceV2(p, baseCurIdx, lite)),
-  ]);
+  const coordState = { lastLat: 0, lastLng: 0, hasAnchor: false };
 
-  const payloadObj: TripTupleV2 = [
-    2,
-    trip.title,
-    trip.startDate,
-    baseCurIdx,
-    Object.keys(customRates).length > 0 ? customRates : 0,
-    daysTuple,
-  ];
+  const daysTuple: DayTupleV3[] = trip.days.map((day, idx) => {
+    const mainItems = day.items.filter((i) => !i.isPlanB);
+    const nextMainById = new Map<string, PlaceItem>();
+    for (let i = 0; i < mainItems.length - 1; i++) {
+      nextMainById.set(mainItems[i].id, mainItems[i + 1]);
+    }
+
+    const packedPlaces = day.items.map((p) =>
+      packPlaceV3(p, nextMainById.get(p.id), baseCurIdx, lite, coordState)
+    );
+
+    const defaultTitle = `第 ${idx + 1} 天行程`;
+    const titleStr = day.title.trim() === defaultTitle ? '' : day.title.trim();
+    const isCustomColor = day.color !== DAY_COLORS[idx % DAY_COLORS.length];
+
+    if (isCustomColor) {
+      return [titleStr, packedPlaces, day.color];
+    }
+    return [titleStr, packedPlaces];
+  });
+
+  const v3Obj: CompactTripV3 = {
+    t: trip.title,
+    s: packDateV3(trip.startDate),
+    ...(baseCurIdx > 0 ? { b: baseCurIdx } : {}),
+    ...(Object.keys(customRates).length > 0 ? { r: customRates } : {}),
+    d: daysTuple,
+  };
 
   if (!lite && trip.wishlist.length > 0) {
-    payloadObj.push(trip.wishlist.map((p) => packPlaceV2(p, baseCurIdx, false)));
+    v3Obj.w = trip.wishlist.map((p) =>
+      packPlaceV3(p, undefined, baseCurIdx, false, coordState)
+    );
   }
 
-  const jsonBytes = new TextEncoder().encode(JSON.stringify(payloadObj));
-  const compressed = await compressDeflateRaw(jsonBytes);
-  if (compressed && compressed.length < jsonBytes.length) {
-    return `d2.${bytesToBase64Url(compressed)}`;
+  const jsonStr = JSON.stringify(v3Obj);
+  const utf8Bytes = new TextEncoder().encode(jsonStr);
+  const cjkBytes = encodeCompactCjkJson(jsonStr);
+
+  const [compUtf8, compCjk] = await Promise.all([
+    compressDeflateRaw(utf8Bytes),
+    compressDeflateRaw(cjkBytes),
+  ]);
+
+  const bestCompressed =
+    compUtf8 && compCjk
+      ? compCjk.length < compUtf8.length
+        ? compCjk
+        : compUtf8
+      : compCjk || compUtf8;
+
+  if (bestCompressed) {
+    return `d3.${bytesToBase64Url(bestCompressed)}`;
   }
-  return `u2.${bytesToBase64Url(jsonBytes)}`;
+
+  // Fallback for legacy browsers without CompressionStream: encode as uncompressed v2 (`u2.`)
+  const fallbackBytes = new TextEncoder().encode(
+    JSON.stringify(buildV2Payload(trip, lite))
+  );
+  return `u2.${bytesToBase64Url(fallbackBytes)}`;
 }
 
 /**
@@ -334,13 +703,16 @@ export async function encodeTripToShareToken(
  */
 export async function buildShareUrl(
   trip: Trip,
-  options: { lite?: boolean } = {}
+  options: { lite?: boolean; forceV2?: boolean } = {}
 ): Promise<{
   url: string;
   token: string;
 }> {
   const token = await encodeTripToShareToken(trip, options);
-  const base = `${window.location.origin}${window.location.pathname}`;
+  const base =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}`
+      : 'https://fanunsabieh-arch.github.io/triparc/';
   return {
     url: `${base}#share=${token}`,
     token,
@@ -359,12 +731,12 @@ function finalizeDayItems(rawItems: PlaceItem[]): PlaceItem[] {
 
 /**
  * Extract `#share=<token>` from a URL hash, pasted full link, or chat message, and decode back to Trip.
- * Supports both v2 tuple tokens (`d2.`/`u2.`) and v1 object tokens (`d1.`/`u1.`).
+ * Dispatches cleanly across v3 (`d3.`), v2 (`d2.`/`u2.`), and legacy v1 (`d1.`/`u1.`).
  */
 export async function decodeTripFromShareInput(
   hashOrUrl: string
 ): Promise<Trip | null> {
-  const match = hashOrUrl.match(/#?share=((?:d1|u1|d2|u2)\.[A-Za-z0-9_-]+)/);
+  const match = hashOrUrl.match(/#?share=((?:d1|u1|d2|u2|d3)\.[A-Za-z0-9_-]+)/);
   if (!match?.[1]) return null;
 
   const token = match[1];
@@ -372,14 +744,79 @@ export async function decodeTripFromShareInput(
   const payload = token.slice(3);
 
   const rawBytes = base64UrlToBytes(payload);
-  const isCompressed = prefix === 'd1.' || prefix === 'd2.';
+  const isCompressed = prefix === 'd1.' || prefix === 'd2.' || prefix === 'd3.';
   const jsonBytes = isCompressed
     ? await decompressDeflateRaw(rawBytes)
     : rawBytes;
-  const text = new TextDecoder().decode(jsonBytes);
-  const parsed = JSON.parse(text) as TripTupleV2 | CompactTripV1;
+  const text =
+    prefix === 'd3.'
+      ? decodeCompactCjkJson(jsonBytes)
+      : new TextDecoder().decode(jsonBytes);
+  const parsed = JSON.parse(text) as CompactTripV3 | TripTupleV2 | CompactTripV1;
 
-  // Handle v2 tuple format
+  const now = Date.now();
+
+  // ---- Dispatch v3 (`d3.`) ----
+  if (prefix === 'd3.') {
+    const v3 = parsed as CompactTripV3;
+    if (!v3 || !Array.isArray(v3.d)) {
+      throw new Error('分享链接 (v3) 数据格式无效');
+    }
+
+    const baseCurrency =
+      v3.b !== undefined && CUR_LIST[v3.b] ? CUR_LIST[v3.b] : 'CNY';
+    const exchangeRates = createDefaultExchangeRates(baseCurrency);
+    if (v3.r && typeof v3.r === 'object') {
+      for (const c of CUR_LIST) {
+        const val = Number(v3.r[c]);
+        if (c !== baseCurrency && Number.isFinite(val) && val > 0) {
+          exchangeRates[c] = val;
+        }
+      }
+    }
+
+    const coordState = { lastLat: 0, lastLng: 0, hasAnchor: false };
+
+    const days = v3.d.map(([dayTitle, rawItems, customColor], idx) => ({
+      id: generateId('day'),
+      dayIndex: idx + 1,
+      title: dayTitle || `第 ${idx + 1} 天行程`,
+      color: customColor || DAY_COLORS[idx % DAY_COLORS.length],
+      items: finalizeDayItems(
+        (rawItems || []).map((t) => unpackPlaceV3(t, baseCurrency, coordState))
+      ),
+    }));
+
+    const wishlist = (v3.w || []).map((t) => ({
+      ...unpackPlaceV3(t, baseCurrency, coordState),
+      isPlanB: false,
+    }));
+
+    return {
+      id: generateTripUuid(),
+      title: v3.t || '好友分享的行程',
+      startDate: unpackDateV3(v3.s),
+      baseCurrency,
+      exchangeRates,
+      days:
+        days.length > 0
+          ? days
+          : [
+              {
+                id: generateId('day'),
+                dayIndex: 1,
+                title: '第 1 天行程',
+                color: DAY_COLORS[0],
+                items: [],
+              },
+            ],
+      wishlist,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  // ---- Dispatch v2 (`d2.` / `u2.`) ----
   if (Array.isArray(parsed) && parsed[0] === 2) {
     const [, title, startDate, baseCurIdx, customRates, rawDays, rawWish] =
       parsed;
@@ -410,7 +847,7 @@ export async function decodeTripFromShareInput(
     }));
 
     return {
-      id: generateId('trip-shared'),
+      id: generateTripUuid(),
       title: title || '好友分享的行程',
       startDate: startDate || new Date().toISOString().slice(0, 10),
       baseCurrency,
@@ -428,10 +865,12 @@ export async function decodeTripFromShareInput(
               },
             ],
       wishlist,
+      createdAt: now,
+      updatedAt: now,
     };
   }
 
-  // Handle legacy v1 object format
+  // ---- Dispatch legacy v1 (`d1.` / `u1.`) ----
   const compact = parsed as CompactTripV1;
   if (!compact || !Array.isArray(compact.d)) {
     throw new Error('分享链接数据格式无效');
@@ -464,7 +903,7 @@ export async function decodeTripFromShareInput(
   }));
 
   return {
-    id: generateId('trip-shared'),
+    id: generateTripUuid(),
     title: compact.t || '好友分享的行程',
     startDate: compact.sd || new Date().toISOString().slice(0, 10),
     baseCurrency,
@@ -482,6 +921,8 @@ export async function decodeTripFromShareInput(
             },
           ],
     wishlist,
+    createdAt: now,
+    updatedAt: now,
   };
 }
 

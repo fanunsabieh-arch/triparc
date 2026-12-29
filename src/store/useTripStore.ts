@@ -12,7 +12,7 @@ import {
   DAY_COLORS,
   createDefaultExchangeRates,
 } from '../types/trip';
-import { createSeedTrips } from '../data/seedTrips';
+import { createSeedTrips, DEMO_TOKYO_TRIP_UUID } from '../data/seedTrips';
 import {
   syncDayTransits,
   haversineDistanceMeters,
@@ -20,6 +20,26 @@ import {
   optimizeDayOrderNearestNeighbor,
   formatDistance,
 } from '../utils/geo';
+import type { CloudConflictInfo } from '../services/supabaseSync';
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(value: string | undefined | null): boolean {
+  return typeof value === 'string' && UUID_REGEX.test(value.trim());
+}
+
+export function generateTripUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  // RFC 4122 v4 fallback
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
 
 export function generateId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -28,10 +48,125 @@ export function generateId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+/**
+ * Normalize a Trip record in-place (immutably):
+ * - Upgrades non-UUID trip IDs to stable UUIDs (deterministic for demo trip, random v4 for custom)
+ * - Ensures every DayPlan and every PlaceItem (in days & wishlist) has a stable non-empty `id`
+ * - Ensures createdAt / updatedAt timestamps exist
+ */
+export function normalizeTripRecord(trip: Trip): Trip {
+  const now = Date.now();
+  let normalizedId = trip.id;
+  if (!isValidUuid(normalizedId)) {
+    normalizedId =
+      normalizedId === 'trip-tokyo-demo'
+        ? DEMO_TOKYO_TRIP_UUID
+        : generateTripUuid();
+  }
+
+  const normalizedDays: DayPlan[] = (trip.days || []).map((day, dIdx) => {
+    const items = (day.items || []).map((p) => ({
+      ...p,
+      id: p.id && p.id.trim() ? p.id.trim() : generateId('place'),
+    }));
+    return {
+      ...day,
+      id: day.id && day.id.trim() ? day.id.trim() : generateId('day'),
+      dayIndex: dIdx + 1,
+      color: day.color || DAY_COLORS[dIdx % DAY_COLORS.length],
+      items,
+    };
+  });
+
+  const normalizedWishlist: PlaceItem[] = (trip.wishlist || []).map((p) => ({
+    ...p,
+    id: p.id && p.id.trim() ? p.id.trim() : generateId('place'),
+    isPlanB: false,
+  }));
+
+  const createdAt =
+    typeof trip.createdAt === 'number' && Number.isFinite(trip.createdAt)
+      ? trip.createdAt
+      : now;
+  const updatedAt =
+    typeof trip.updatedAt === 'number' && Number.isFinite(trip.updatedAt)
+      ? trip.updatedAt
+      : createdAt;
+
+  return {
+    ...trip,
+    id: normalizedId,
+    exchangeRates:
+      trip.exchangeRates || createDefaultExchangeRates(trip.baseCurrency || 'CNY'),
+    days:
+      normalizedDays.length > 0
+        ? normalizedDays
+        : [
+            {
+              id: generateId('day'),
+              dayIndex: 1,
+              title: '第 1 天行程',
+              color: DAY_COLORS[0],
+              items: [],
+            },
+          ],
+    wishlist: normalizedWishlist,
+    createdAt,
+    updatedAt,
+  };
+}
+
+function normalizeTripsCollection(
+  rawTrips: Trip[],
+  activeTripId: string
+): { trips: Trip[]; activeTripId: string; idMap: Map<string, string> } {
+  const idMap = new Map<string, string>();
+  const usedIds = new Set<string>();
+  const trips: Trip[] = [];
+
+  for (const raw of rawTrips) {
+    if (!raw || typeof raw !== 'object') continue;
+    let normalized = normalizeTripRecord(raw);
+    if (usedIds.has(normalized.id)) {
+      normalized = { ...normalized, id: generateTripUuid() };
+    }
+    usedIds.add(normalized.id);
+    if (raw.id !== normalized.id) {
+      idMap.set(raw.id, normalized.id);
+    }
+    trips.push(normalized);
+  }
+
+  if (trips.length === 0) {
+    const fresh = createSeedTrips();
+    return { trips: fresh, activeTripId: fresh[0].id, idMap };
+  }
+
+  const mappedActive = idMap.get(activeTripId) ?? activeTripId;
+  const finalActive = trips.some((t) => t.id === mappedActive)
+    ? mappedActive
+    : trips[0].id;
+
+  return { trips, activeTripId: finalActive, idMap };
+}
+
 export interface ToastNotice {
   text: string;
   type: 'info' | 'success' | 'warning' | 'error';
   nonce: number;
+}
+
+export type CloudSyncStatus =
+  | 'local'
+  | 'syncing'
+  | 'synced'
+  | 'offline'
+  | 'conflict'
+  | 'error';
+
+export interface CloudUserInfo {
+  id: string;
+  email: string;
 }
 
 interface TripStoreState {
@@ -42,6 +177,22 @@ interface TripStoreState {
   layoutMode: LayoutMode;
   splitRatio: number;
   geoapifyApiKey: string;
+
+  // Persisted Cloud Sync queue & settings overrides
+  dirtyTripIds: string[];
+  deletedTripIds: string[];
+  cloudOwnerUserId: string | null;
+  lastCloudSyncAt: number | null;
+  supabaseUrlOverride: string;
+  supabaseAnonKeyOverride: string;
+
+  // Ephemeral Cloud Sync UI state
+  cloudUser: CloudUserInfo | null;
+  cloudSyncStatus: CloudSyncStatus;
+  cloudErrorMessage: string | null;
+  cloudConflict: CloudConflictInfo | null;
+  localMutationNonce: number;
+  cloudPullRequestNonce: number;
 
   // Ephemeral interactive UI state
   sharedPreviewTrip: Trip | null;
@@ -57,6 +208,35 @@ interface TripStoreState {
 
   // Helpers
   getActiveTrip: () => Trip;
+
+  // Cloud Sync internal store actions
+  setCloudUser: (user: CloudUserInfo | null) => void;
+  setCloudSyncMeta: (patch: {
+    status?: CloudSyncStatus;
+    errorMessage?: string | null;
+    lastSyncAt?: number | null;
+    ownerUserId?: string | null;
+  }) => void;
+  setCloudConflict: (conflict: CloudConflictInfo | null) => void;
+  setSupabaseOverrides: (url: string, anonKey: string) => void;
+  applyCloudSnapshot: (
+    trips: Trip[],
+    ownerUserId: string,
+    options?: { clearDirtyIds?: string[]; clearDeletedIds?: string[] }
+  ) => void;
+  markTripsSynced: (
+    synced: Array<{ id: string; version: number; updatedAt: number }>,
+    deletedIds: string[]
+  ) => void;
+  resolveConflictUseRemote: (conflict: CloudConflictInfo) => void;
+  resolveConflictAfterForceLocal: (
+    tripId: string,
+    newVersion: number,
+    updatedAt: number
+  ) => void;
+  resolveConflictSaveCopy: (conflict: CloudConflictInfo) => void;
+  requestCloudPull: () => void;
+  prepareGuestSignOut: () => void;
 
   // Shared-trip preview actions
   enterSharedPreview: (trip: Trip) => void;
@@ -160,12 +340,29 @@ if (typeof window !== 'undefined') {
   }
 }
 
-function updateActiveTripInList(
-  trips: Trip[],
-  activeTripId: string,
+function addUniqueId(list: string[], id: string): string[] {
+  return list.includes(id) ? list : [...list, id];
+}
+
+function mutateActiveTripInState(
+  state: TripStoreState,
   updater: (trip: Trip) => Trip
-): Trip[] {
-  return trips.map((t) => (t.id === activeTripId ? updater(t) : t));
+): Pick<TripStoreState, 'trips' | 'dirtyTripIds' | 'localMutationNonce'> {
+  const now = Date.now();
+  const targetId = state.activeTripId;
+  const nextTrips = state.trips.map((t) => {
+    if (t.id !== targetId) return t;
+    const updated = updater(t);
+    return {
+      ...updated,
+      updatedAt: now,
+    };
+  });
+  return {
+    trips: nextTrips,
+    dirtyTripIds: addUniqueId(state.dirtyTripIds, targetId),
+    localMutationNonce: state.localMutationNonce + 1,
+  };
 }
 
 function findPlaceInTrip(trip: Trip, placeId: string): PlaceItem | undefined {
@@ -188,6 +385,20 @@ export const useTripStore = create<TripStoreState>()(
       splitRatio: 0.45,
       geoapifyApiKey: '',
 
+      dirtyTripIds: [],
+      deletedTripIds: [],
+      cloudOwnerUserId: null,
+      lastCloudSyncAt: null,
+      supabaseUrlOverride: '',
+      supabaseAnonKeyOverride: '',
+
+      cloudUser: null,
+      cloudSyncStatus: 'local',
+      cloudErrorMessage: null,
+      cloudConflict: null,
+      localMutationNonce: 0,
+      cloudPullRequestNonce: 0,
+
       sharedPreviewTrip: null,
       selectedDayId: 'all',
       selectedPlaceId: null,
@@ -205,9 +416,192 @@ export const useTripStore = create<TripStoreState>()(
         return trips.find((t) => t.id === activeTripId) ?? trips[0];
       },
 
+      setCloudUser: (user) =>
+        set((state) => ({
+          cloudUser: user,
+          cloudSyncStatus: user ? state.cloudSyncStatus : 'local',
+          cloudErrorMessage: user ? state.cloudErrorMessage : null,
+          cloudConflict: user ? state.cloudConflict : null,
+        })),
+
+      setCloudSyncMeta: (patch) =>
+        set((state) => ({
+          cloudSyncStatus: patch.status ?? state.cloudSyncStatus,
+          cloudErrorMessage:
+            patch.errorMessage !== undefined
+              ? patch.errorMessage
+              : state.cloudErrorMessage,
+          lastCloudSyncAt:
+            patch.lastSyncAt !== undefined
+              ? patch.lastSyncAt
+              : state.lastCloudSyncAt,
+          cloudOwnerUserId:
+            patch.ownerUserId !== undefined
+              ? patch.ownerUserId
+              : state.cloudOwnerUserId,
+        })),
+
+      setCloudConflict: (conflict) =>
+        set((state) => ({
+          cloudConflict: conflict,
+          cloudSyncStatus: conflict
+            ? 'conflict'
+            : state.cloudSyncStatus === 'conflict'
+              ? state.cloudUser
+                ? 'synced'
+                : 'local'
+              : state.cloudSyncStatus,
+        })),
+
+      setSupabaseOverrides: (url, anonKey) =>
+        set({
+          supabaseUrlOverride: url.trim(),
+          supabaseAnonKeyOverride: anonKey.trim(),
+        }),
+
+      applyCloudSnapshot: (incomingTrips, ownerUserId, options) =>
+        set((state) => {
+          const safeTrips =
+            incomingTrips.length > 0
+              ? incomingTrips.map((t) => normalizeTripRecord(t))
+              : createSeedTrips();
+
+          const nextActiveId = safeTrips.some((t) => t.id === state.activeTripId)
+            ? state.activeTripId
+            : safeTrips[0].id;
+
+          const clearDirty = new Set(options?.clearDirtyIds ?? []);
+          const clearDeleted = new Set(options?.clearDeletedIds ?? []);
+
+          return {
+            trips: safeTrips,
+            activeTripId: nextActiveId,
+            cloudOwnerUserId: ownerUserId,
+            dirtyTripIds:
+              options?.clearDirtyIds === undefined
+                ? []
+                : state.dirtyTripIds.filter((id) => !clearDirty.has(id)),
+            deletedTripIds:
+              options?.clearDeletedIds === undefined
+                ? []
+                : state.deletedTripIds.filter((id) => !clearDeleted.has(id)),
+            lastCloudSyncAt: Date.now(),
+          };
+        }),
+
+      markTripsSynced: (synced, deletedIds) =>
+        set((state) => {
+          const syncedMap = new Map(synced.map((s) => [s.id, s]));
+          const deletedSet = new Set(deletedIds);
+
+          const nextTrips = state.trips.map((t) => {
+            const entry = syncedMap.get(t.id);
+            if (!entry) return t;
+            return {
+              ...t,
+              version: entry.version,
+              updatedAt: Math.max(t.updatedAt ?? 0, entry.updatedAt),
+            };
+          });
+
+          return {
+            trips: nextTrips,
+            dirtyTripIds: state.dirtyTripIds.filter((id) => !syncedMap.has(id)),
+            deletedTripIds: state.deletedTripIds.filter(
+              (id) => !deletedSet.has(id)
+            ),
+            lastCloudSyncAt: Date.now(),
+          };
+        }),
+
+      resolveConflictUseRemote: (conflict) =>
+        set((state) => ({
+          trips: state.trips.map((t) =>
+            t.id === conflict.tripId ? conflict.remoteTrip : t
+          ),
+          dirtyTripIds: state.dirtyTripIds.filter(
+            (id) => id !== conflict.tripId
+          ),
+          cloudConflict: null,
+          cloudSyncStatus: 'synced',
+          lastCloudSyncAt: Date.now(),
+          fitBoundsNonce: state.fitBoundsNonce + 1,
+          toast: {
+            text: `已采用云端版本（v${conflict.remoteVersion}）「${conflict.remoteTrip.title}」`,
+            type: 'info',
+            nonce: Date.now(),
+          },
+        })),
+
+      resolveConflictAfterForceLocal: (tripId, newVersion, updatedAt) =>
+        set((state) => ({
+          trips: state.trips.map((t) =>
+            t.id === tripId
+              ? { ...t, version: newVersion, updatedAt }
+              : t
+          ),
+          dirtyTripIds: state.dirtyTripIds.filter((id) => id !== tripId),
+          cloudConflict: null,
+          cloudSyncStatus: 'synced',
+          lastCloudSyncAt: Date.now(),
+          toast: {
+            text: `已保留本地修改并覆盖云端（更新至 v${newVersion}）`,
+            type: 'success',
+            nonce: Date.now(),
+          },
+        })),
+
+      resolveConflictSaveCopy: (conflict) =>
+        set((state) => {
+          const now = Date.now();
+          const copyId = generateTripUuid();
+          const localCopy: Trip = {
+            ...conflict.localTrip,
+            id: copyId,
+            title: `${conflict.localTrip.title}（本地副本）`,
+            version: undefined,
+            createdAt: now,
+            updatedAt: now,
+          };
+          const replaced = state.trips.map((t) =>
+            t.id === conflict.tripId ? conflict.remoteTrip : t
+          );
+          return {
+            trips: [localCopy, ...replaced],
+            activeTripId: copyId,
+            dirtyTripIds: addUniqueId(
+              state.dirtyTripIds.filter((id) => id !== conflict.tripId),
+              copyId
+            ),
+            cloudConflict: null,
+            localMutationNonce: state.localMutationNonce + 1,
+            fitBoundsNonce: state.fitBoundsNonce + 1,
+            toast: {
+              text: `已保留云端版本，并将本地修改另存为「${localCopy.title}」`,
+              type: 'success',
+              nonce: Date.now(),
+            },
+          };
+        }),
+
+      requestCloudPull: () =>
+        set((state) => ({
+          cloudPullRequestNonce: state.cloudPullRequestNonce + 1,
+        })),
+
+      prepareGuestSignOut: () =>
+        set({
+          cloudUser: null,
+          cloudSyncStatus: 'local',
+          cloudErrorMessage: null,
+          cloudConflict: null,
+          dirtyTripIds: [],
+          deletedTripIds: [],
+        }),
+
       enterSharedPreview: (trip) =>
         set((state) => ({
-          sharedPreviewTrip: trip,
+          sharedPreviewTrip: normalizeTripRecord(trip),
           selectedDayId: 'all',
           selectedPlaceId: null,
           editingPlaceId: null,
@@ -225,13 +619,19 @@ export const useTripStore = create<TripStoreState>()(
         set((state) => {
           const shared = state.sharedPreviewTrip;
           if (!shared) return state;
-          const cloned: Trip = {
+          const now = Date.now();
+          const cloned: Trip = normalizeTripRecord({
             ...shared,
-            id: generateId('trip'),
-          };
+            id: generateTripUuid(),
+            version: undefined,
+            createdAt: now,
+            updatedAt: now,
+          });
           return {
             trips: [cloned, ...state.trips],
             activeTripId: cloned.id,
+            dirtyTripIds: addUniqueId(state.dirtyTripIds, cloned.id),
+            localMutationNonce: state.localMutationNonce + 1,
             sharedPreviewTrip: null,
             selectedDayId: 'all',
             selectedPlaceId: null,
@@ -269,11 +669,13 @@ export const useTripStore = create<TripStoreState>()(
             isPickingOnMap: false,
             pendingMapPick: null,
             fitBoundsNonce: state.fitBoundsNonce + 1,
+            cloudPullRequestNonce: state.cloudPullRequestNonce + 1,
           };
         }),
 
       createTrip: ({ title, startDate, dayCount, baseCurrency }) => {
         const count = Math.max(1, Math.min(21, dayCount));
+        const now = Date.now();
         const days: DayPlan[] = Array.from({ length: count }, (_, idx) => ({
           id: generateId('day'),
           dayIndex: idx + 1,
@@ -282,17 +684,21 @@ export const useTripStore = create<TripStoreState>()(
           items: [],
         }));
         const newTrip: Trip = {
-          id: generateId('trip'),
+          id: generateTripUuid(),
           title: title.trim() || '我的新旅行',
           startDate,
           baseCurrency,
           exchangeRates: createDefaultExchangeRates(baseCurrency),
           days,
           wishlist: [],
+          createdAt: now,
+          updatedAt: now,
         };
         set((state) => ({
           trips: [newTrip, ...state.trips],
           activeTripId: newTrip.id,
+          dirtyTripIds: addUniqueId(state.dirtyTripIds, newTrip.id),
+          localMutationNonce: state.localMutationNonce + 1,
           selectedDayId: 'all',
           selectedPlaceId: null,
           editingPlaceId: null,
@@ -307,7 +713,7 @@ export const useTripStore = create<TripStoreState>()(
 
       updateTripMeta: (patch) =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => ({
+          ...mutateActiveTripInState(state, (trip) => ({
             ...trip,
             ...patch,
           })),
@@ -316,11 +722,20 @@ export const useTripStore = create<TripStoreState>()(
       deleteTrip: (tripId) =>
         set((state) => {
           const remaining = state.trips.filter((t) => t.id !== tripId);
+          const nextDeleted =
+            state.cloudUser && isValidUuid(tripId)
+              ? addUniqueId(state.deletedTripIds, tripId)
+              : state.deletedTripIds;
+          const nextDirty = state.dirtyTripIds.filter((id) => id !== tripId);
+
           if (remaining.length === 0) {
             const fresh = createSeedTrips();
             return {
               trips: fresh,
               activeTripId: fresh[0].id,
+              dirtyTripIds: nextDirty,
+              deletedTripIds: nextDeleted,
+              localMutationNonce: state.localMutationNonce + 1,
               selectedDayId: 'all',
               selectedPlaceId: null,
               editingPlaceId: null,
@@ -337,6 +752,9 @@ export const useTripStore = create<TripStoreState>()(
           return {
             trips: remaining,
             activeTripId: nextActiveId,
+            dirtyTripIds: nextDirty,
+            deletedTripIds: nextDeleted,
+            localMutationNonce: state.localMutationNonce + 1,
             selectedDayId: 'all',
             selectedPlaceId: null,
             editingPlaceId: null,
@@ -351,19 +769,39 @@ export const useTripStore = create<TripStoreState>()(
 
       importTrip: (incoming, replaceExisting = false) =>
         set((state) => {
+          const now = Date.now();
           const normalizedDays = incoming.days.map((d, idx) => ({
             ...d,
             id: d.id || generateId('day'),
             dayIndex: idx + 1,
             color: d.color || DAY_COLORS[idx % DAY_COLORS.length],
-            items: syncDayTransits(d.items || []),
+            items: syncDayTransits(
+              (d.items || []).map((p) => ({
+                ...p,
+                id: p.id && p.id.trim() ? p.id.trim() : generateId('place'),
+              }))
+            ),
           }));
+
+          const incomingValidId = isValidUuid(incoming.id)
+            ? incoming.id
+            : generateTripUuid();
+          const targetId =
+            !replaceExisting && state.trips.some((t) => t.id === incomingValidId)
+              ? generateTripUuid()
+              : incomingValidId;
+
+          const existingMatch = state.trips.find((t) => t.id === targetId);
+
           const cleanTrip: Trip = {
             ...incoming,
-            id:
-              !replaceExisting && state.trips.some((t) => t.id === incoming.id)
-                ? generateId('trip')
-                : incoming.id || generateId('trip'),
+            id: targetId,
+            version:
+              replaceExisting && existingMatch
+                ? existingMatch.version
+                : undefined,
+            createdAt: incoming.createdAt || now,
+            updatedAt: now,
             exchangeRates:
               incoming.exchangeRates ||
               createDefaultExchangeRates(incoming.baseCurrency || 'CNY'),
@@ -378,7 +816,11 @@ export const useTripStore = create<TripStoreState>()(
                     items: [],
                   },
                 ],
-            wishlist: incoming.wishlist || [],
+            wishlist: (incoming.wishlist || []).map((p) => ({
+              ...p,
+              id: p.id && p.id.trim() ? p.id.trim() : generateId('place'),
+              isPlanB: false,
+            })),
           };
 
           const exists = state.trips.some((t) => t.id === cleanTrip.id);
@@ -390,6 +832,11 @@ export const useTripStore = create<TripStoreState>()(
           return {
             trips: nextTrips,
             activeTripId: cleanTrip.id,
+            dirtyTripIds: addUniqueId(state.dirtyTripIds, cleanTrip.id),
+            deletedTripIds: state.deletedTripIds.filter(
+              (id) => id !== cleanTrip.id
+            ),
+            localMutationNonce: state.localMutationNonce + 1,
             selectedDayId: 'all',
             selectedPlaceId: null,
             editingPlaceId: null,
@@ -403,12 +850,22 @@ export const useTripStore = create<TripStoreState>()(
         }),
 
       resetDemoTrip: () => {
-        const fresh = createSeedTrips()[0];
+        const now = Date.now();
+        const freshBase = createSeedTrips()[0];
         set((state) => {
+          const existingDemo = state.trips.find((t) => t.id === freshBase.id);
+          const fresh: Trip = {
+            ...freshBase,
+            version: existingDemo?.version,
+            updatedAt: now,
+          };
           const filtered = state.trips.filter((t) => t.id !== fresh.id);
           return {
             trips: [fresh, ...filtered],
             activeTripId: fresh.id,
+            dirtyTripIds: addUniqueId(state.dirtyTripIds, fresh.id),
+            deletedTripIds: state.deletedTripIds.filter((id) => id !== fresh.id),
+            localMutationNonce: state.localMutationNonce + 1,
             selectedDayId: 'all',
             selectedPlaceId: null,
             editingPlaceId: null,
@@ -424,7 +881,7 @@ export const useTripStore = create<TripStoreState>()(
 
       setBaseCurrency: (newBase) =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => {
+          ...mutateActiveTripInState(state, (trip) => {
             if (trip.baseCurrency === newBase) return trip;
             const pivotRate = trip.exchangeRates[newBase] || 1;
             const codes: CurrencyCode[] = ['CNY', 'JPY', 'KRW', 'USD', 'EUR'];
@@ -447,8 +904,12 @@ export const useTripStore = create<TripStoreState>()(
 
       updateExchangeRate: (currency, rate) =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => {
-            if (currency === trip.baseCurrency || !Number.isFinite(rate) || rate <= 0) {
+          ...mutateActiveTripInState(state, (trip) => {
+            if (
+              currency === trip.baseCurrency ||
+              !Number.isFinite(rate) ||
+              rate <= 0
+            ) {
               return trip;
             }
             return {
@@ -463,7 +924,7 @@ export const useTripStore = create<TripStoreState>()(
 
       resetExchangeRates: () =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => ({
+          ...mutateActiveTripInState(state, (trip) => ({
             ...trip,
             exchangeRates: createDefaultExchangeRates(trip.baseCurrency),
           })),
@@ -489,7 +950,9 @@ export const useTripStore = create<TripStoreState>()(
 
       addDay: (title) =>
         set((state) => {
-          const trip = state.trips.find((t) => t.id === state.activeTripId) ?? state.trips[0];
+          const trip =
+            state.trips.find((t) => t.id === state.activeTripId) ??
+            state.trips[0];
           const nextIndex = trip.days.length + 1;
           const newDay: DayPlan = {
             id: generateId('day'),
@@ -499,7 +962,7 @@ export const useTripStore = create<TripStoreState>()(
             items: [],
           };
           return {
-            trips: updateActiveTripInList(state.trips, state.activeTripId, (t) => ({
+            ...mutateActiveTripInState(state, (t) => ({
               ...t,
               days: [...t.days, newDay],
             })),
@@ -514,7 +977,7 @@ export const useTripStore = create<TripStoreState>()(
 
       updateDayTitle: (dayId, title) =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => ({
+          ...mutateActiveTripInState(state, (trip) => ({
             ...trip,
             days: trip.days.map((d) => (d.id === dayId ? { ...d, title } : d)),
           })),
@@ -522,16 +985,21 @@ export const useTripStore = create<TripStoreState>()(
 
       deleteDay: (dayId) =>
         set((state) => {
-          const trip = state.trips.find((t) => t.id === state.activeTripId) ?? state.trips[0];
+          const trip =
+            state.trips.find((t) => t.id === state.activeTripId) ??
+            state.trips[0];
           if (trip.days.length <= 1) {
             return {
-              toast: { text: '行程至少保留 1 天', type: 'warning', nonce: Date.now() },
+              toast: {
+                text: '行程至少保留 1 天',
+                type: 'warning',
+                nonce: Date.now(),
+              },
             };
           }
           const targetDay = trip.days.find((d) => d.id === dayId);
           if (!targetDay) return state;
 
-          // Move deleted day's items into wishlist so nothing is accidentally lost
           const salvaged = targetDay.items.map((item) => {
             const { transitToNext: _t, ...rest } = item;
             return { ...rest, isPlanB: false };
@@ -545,12 +1013,13 @@ export const useTripStore = create<TripStoreState>()(
             }));
 
           return {
-            trips: updateActiveTripInList(state.trips, state.activeTripId, (t) => ({
+            ...mutateActiveTripInState(state, (t) => ({
               ...t,
               days: nextDays,
               wishlist: [...salvaged, ...t.wishlist],
             })),
-            selectedDayId: state.selectedDayId === dayId ? 'all' : state.selectedDayId,
+            selectedDayId:
+              state.selectedDayId === dayId ? 'all' : state.selectedDayId,
             fitBoundsNonce: state.fitBoundsNonce + 1,
             toast: {
               text:
@@ -565,7 +1034,9 @@ export const useTripStore = create<TripStoreState>()(
 
       optimizeDayRoute: (dayId) =>
         set((state) => {
-          const trip = state.trips.find((t) => t.id === state.activeTripId) ?? state.trips[0];
+          const trip =
+            state.trips.find((t) => t.id === state.activeTripId) ??
+            state.trips[0];
           const day = trip.days.find((d) => d.id === dayId);
           if (!day) return state;
 
@@ -580,10 +1051,12 @@ export const useTripStore = create<TripStoreState>()(
             };
           }
 
-          const { sortedItems, savedMeters } = optimizeDayOrderNearestNeighbor(day.items);
+          const { sortedItems, savedMeters } = optimizeDayOrderNearestNeighbor(
+            day.items
+          );
 
           return {
-            trips: updateActiveTripInList(state.trips, state.activeTripId, (t) => ({
+            ...mutateActiveTripInState(state, (t) => ({
               ...t,
               days: t.days.map((d) =>
                 d.id === dayId ? { ...d, items: sortedItems } : d
@@ -604,45 +1077,44 @@ export const useTripStore = create<TripStoreState>()(
         const newPlace: PlaceItem = {
           ...placeInput,
           id: generateId('place'),
-          isPlanB: targetContainerId === 'wishlist' ? false : placeInput.isPlanB,
+          isPlanB:
+            targetContainerId === 'wishlist' ? false : placeInput.isPlanB,
         };
 
         set((state) => {
-          const nextTrips = updateActiveTripInList(
-            state.trips,
-            state.activeTripId,
-            (trip) => {
-              if (targetContainerId === 'wishlist') {
-                const nextWishlist = [...trip.wishlist];
-                if (insertIndex !== undefined && insertIndex >= 0) {
-                  nextWishlist.splice(insertIndex, 0, newPlace);
-                } else {
-                  nextWishlist.unshift(newPlace);
-                }
-                return { ...trip, wishlist: nextWishlist };
+          const mutated = mutateActiveTripInState(state, (trip) => {
+            if (targetContainerId === 'wishlist') {
+              const nextWishlist = [...trip.wishlist];
+              if (insertIndex !== undefined && insertIndex >= 0) {
+                nextWishlist.splice(insertIndex, 0, newPlace);
+              } else {
+                nextWishlist.unshift(newPlace);
               }
-              return {
-                ...trip,
-                days: trip.days.map((day) => {
-                  if (day.id !== targetContainerId) return day;
-                  const nextItems = [...day.items];
-                  if (insertIndex !== undefined && insertIndex >= 0) {
-                    nextItems.splice(insertIndex, 0, newPlace);
-                  } else {
-                    nextItems.push(newPlace);
-                  }
-                  return { ...day, items: syncDayTransits(nextItems) };
-                }),
-              };
+              return { ...trip, wishlist: nextWishlist };
             }
-          );
+            return {
+              ...trip,
+              days: trip.days.map((day) => {
+                if (day.id !== targetContainerId) return day;
+                const nextItems = [...day.items];
+                if (insertIndex !== undefined && insertIndex >= 0) {
+                  nextItems.splice(insertIndex, 0, newPlace);
+                } else {
+                  nextItems.push(newPlace);
+                }
+                return { ...day, items: syncDayTransits(nextItems) };
+              }),
+            };
+          });
 
-          const trip = nextTrips.find((t) => t.id === state.activeTripId) ?? nextTrips[0];
+          const trip =
+            mutated.trips.find((t) => t.id === state.activeTripId) ??
+            mutated.trips[0];
           const targetDay = trip.days.find((d) => d.id === targetContainerId);
           const targetLabel = targetDay ? `Day ${targetDay.dayIndex}` : '待选池';
 
           return {
-            trips: nextTrips,
+            ...mutated,
             selectedPlaceId: newPlace.id,
             flyToRequest: {
               lat: newPlace.lat,
@@ -663,7 +1135,7 @@ export const useTripStore = create<TripStoreState>()(
 
       updatePlace: (placeId, patch) =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => {
+          ...mutateActiveTripInState(state, (trip) => {
             const inWish = trip.wishlist.some((p) => p.id === placeId);
             if (inWish) {
               return {
@@ -677,11 +1149,11 @@ export const useTripStore = create<TripStoreState>()(
               ...trip,
               days: trip.days.map((day) => {
                 if (!day.items.some((p) => p.id === placeId)) return day;
-                const coordsChanged = patch.lat !== undefined || patch.lng !== undefined;
+                const coordsChanged =
+                  patch.lat !== undefined || patch.lng !== undefined;
                 const updatedItems = day.items.map((p) => {
                   if (p.id !== placeId) return p;
                   const merged = { ...p, ...patch };
-                  // If coordinates changed, drop stale cached Geoapify route
                   if (coordsChanged && merged.transitToNext?.routeGeoJson) {
                     merged.transitToNext = {
                       ...merged.transitToNext,
@@ -698,14 +1170,16 @@ export const useTripStore = create<TripStoreState>()(
 
       deletePlace: (placeId) =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => ({
+          ...mutateActiveTripInState(state, (trip) => ({
             ...trip,
             wishlist: trip.wishlist.filter((p) => p.id !== placeId),
             days: trip.days.map((day) => {
               if (!day.items.some((p) => p.id === placeId)) return day;
               return {
                 ...day,
-                items: syncDayTransits(day.items.filter((p) => p.id !== placeId)),
+                items: syncDayTransits(
+                  day.items.filter((p) => p.id !== placeId)
+                ),
               };
             }),
           })),
@@ -721,26 +1195,22 @@ export const useTripStore = create<TripStoreState>()(
           let toggledName = '';
           let nextIsPlanB = false;
 
-          const nextTrips = updateActiveTripInList(
-            state.trips,
-            state.activeTripId,
-            (trip) => ({
-              ...trip,
-              days: trip.days.map((day) => {
-                if (!day.items.some((p) => p.id === placeId)) return day;
-                const updated = day.items.map((p) => {
-                  if (p.id !== placeId) return p;
-                  toggledName = p.name;
-                  nextIsPlanB = !p.isPlanB;
-                  return { ...p, isPlanB: nextIsPlanB };
-                });
-                return { ...day, items: syncDayTransits(updated) };
-              }),
-            })
-          );
+          const mutated = mutateActiveTripInState(state, (trip) => ({
+            ...trip,
+            days: trip.days.map((day) => {
+              if (!day.items.some((p) => p.id === placeId)) return day;
+              const updated = day.items.map((p) => {
+                if (p.id !== placeId) return p;
+                toggledName = p.name;
+                nextIsPlanB = !p.isPlanB;
+                return { ...p, isPlanB: nextIsPlanB };
+              });
+              return { ...day, items: syncDayTransits(updated) };
+            }),
+          }));
 
           return {
-            trips: nextTrips,
+            ...mutated,
             toast: toggledName
               ? {
                   text: nextIsPlanB
@@ -763,78 +1233,69 @@ export const useTripStore = create<TripStoreState>()(
         targetContainerId,
         targetIndex
       ) =>
-        set((state) => {
-          const nextTrips = updateActiveTripInList(
-            state.trips,
-            state.activeTripId,
-            (trip) => {
-              // 1. Extract item from source
-              let movedItem: PlaceItem | undefined;
-              let nextWishlist = [...trip.wishlist];
-              let nextDays = trip.days.map((d) => ({ ...d, items: [...d.items] }));
+        set((state) => ({
+          ...mutateActiveTripInState(state, (trip) => {
+            let movedItem: PlaceItem | undefined;
+            let nextWishlist = [...trip.wishlist];
+            let nextDays = trip.days.map((d) => ({ ...d, items: [...d.items] }));
 
-              if (sourceContainerId === 'wishlist') {
-                const idx = nextWishlist.findIndex((p) => p.id === placeId);
-                if (idx === -1) return trip;
-                [movedItem] = nextWishlist.splice(idx, 1);
-              } else {
-                const srcDay = nextDays.find((d) => d.id === sourceContainerId);
-                if (!srcDay) return trip;
-                const idx = srcDay.items.findIndex((p) => p.id === placeId);
-                if (idx === -1) return trip;
-                [movedItem] = srcDay.items.splice(idx, 1);
-              }
+            if (sourceContainerId === 'wishlist') {
+              const idx = nextWishlist.findIndex((p) => p.id === placeId);
+              if (idx === -1) return trip;
+              [movedItem] = nextWishlist.splice(idx, 1);
+            } else {
+              const srcDay = nextDays.find((d) => d.id === sourceContainerId);
+              if (!srcDay) return trip;
+              const idx = srcDay.items.findIndex((p) => p.id === placeId);
+              if (idx === -1) return trip;
+              [movedItem] = srcDay.items.splice(idx, 1);
+            }
 
-              if (!movedItem) return trip;
+            if (!movedItem) return trip;
 
-              // Clear stale route if moving across containers
-              if (sourceContainerId !== targetContainerId) {
-                const { transitToNext: _removed, ...clean } = movedItem;
-                movedItem = {
-                  ...clean,
-                  isPlanB: targetContainerId === 'wishlist' ? false : clean.isPlanB,
-                };
-              }
-
-              // 2. Insert into target
-              if (targetContainerId === 'wishlist') {
-                const insertAt =
-                  targetIndex !== undefined && targetIndex >= 0
-                    ? Math.min(targetIndex, nextWishlist.length)
-                    : nextWishlist.length;
-                nextWishlist.splice(insertAt, 0, movedItem);
-              } else {
-                const tgtDay = nextDays.find((d) => d.id === targetContainerId);
-                if (!tgtDay) return trip;
-                const insertAt =
-                  targetIndex !== undefined && targetIndex >= 0
-                    ? Math.min(targetIndex, tgtDay.items.length)
-                    : tgtDay.items.length;
-                tgtDay.items.splice(insertAt, 0, movedItem);
-              }
-
-              // 3. Re-sync transits for affected days
-              nextDays = nextDays.map((d) => {
-                if (d.id === sourceContainerId || d.id === targetContainerId) {
-                  return { ...d, items: syncDayTransits(d.items) };
-                }
-                return d;
-              });
-
-              return {
-                ...trip,
-                wishlist: nextWishlist,
-                days: nextDays,
+            if (sourceContainerId !== targetContainerId) {
+              const { transitToNext: _removed, ...clean } = movedItem;
+              movedItem = {
+                ...clean,
+                isPlanB:
+                  targetContainerId === 'wishlist' ? false : clean.isPlanB,
               };
             }
-          );
 
-          return { trips: nextTrips };
-        }),
+            if (targetContainerId === 'wishlist') {
+              const insertAt =
+                targetIndex !== undefined && targetIndex >= 0
+                  ? Math.min(targetIndex, nextWishlist.length)
+                  : nextWishlist.length;
+              nextWishlist.splice(insertAt, 0, movedItem);
+            } else {
+              const tgtDay = nextDays.find((d) => d.id === targetContainerId);
+              if (!tgtDay) return trip;
+              const insertAt =
+                targetIndex !== undefined && targetIndex >= 0
+                  ? Math.min(targetIndex, tgtDay.items.length)
+                  : tgtDay.items.length;
+              tgtDay.items.splice(insertAt, 0, movedItem);
+            }
+
+            nextDays = nextDays.map((d) => {
+              if (d.id === sourceContainerId || d.id === targetContainerId) {
+                return { ...d, items: syncDayTransits(d.items) };
+              }
+              return d;
+            });
+
+            return {
+              ...trip,
+              wishlist: nextWishlist,
+              days: nextDays,
+            };
+          }),
+        })),
 
       updateTransitMode: (dayId, placeId, mode) =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => ({
+          ...mutateActiveTripInState(state, (trip) => ({
             ...trip,
             days: trip.days.map((day) => {
               if (day.id !== dayId) return day;
@@ -865,7 +1326,6 @@ export const useTripStore = create<TripStoreState>()(
                         : estimateDurationMinutes(straight, mode),
                       isManualOverride: keepManual,
                       routeTargetId: nextMain.id,
-                      // Mode changed, clear previously cached mode-specific routeGeoJson
                       routeGeoJson: undefined,
                     },
                   };
@@ -877,7 +1337,7 @@ export const useTripStore = create<TripStoreState>()(
 
       updateTransitDuration: (dayId, placeId, durationMinutes) =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => ({
+          ...mutateActiveTripInState(state, (trip) => ({
             ...trip,
             days: trip.days.map((day) => {
               if (day.id !== dayId) return day;
@@ -901,7 +1361,7 @@ export const useTripStore = create<TripStoreState>()(
 
       resetTransitManualOverride: (dayId, placeId) =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => ({
+          ...mutateActiveTripInState(state, (trip) => ({
             ...trip,
             days: trip.days.map((day) => {
               if (day.id !== dayId) return day;
@@ -939,7 +1399,7 @@ export const useTripStore = create<TripStoreState>()(
 
       cacheGeoapifyRoute: (dayId, placeId, payload) =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => ({
+          ...mutateActiveTripInState(state, (trip) => ({
             ...trip,
             days: trip.days.map((day) => {
               if (day.id !== dayId) return day;
@@ -972,7 +1432,7 @@ export const useTripStore = create<TripStoreState>()(
 
       clearCachedRoute: (dayId, placeId) =>
         set((state) => ({
-          trips: updateActiveTripInList(state.trips, state.activeTripId, (trip) => ({
+          ...mutateActiveTripInState(state, (trip) => ({
             ...trip,
             days: trip.days.map((day) => {
               if (day.id !== dayId) return day;
@@ -1035,7 +1495,51 @@ export const useTripStore = create<TripStoreState>()(
     }),
     {
       name: 'triparc-storage',
-      version: 1,
+      version: 2,
+      migrate: (persistedState: unknown) => {
+        if (!persistedState || typeof persistedState !== 'object') {
+          return persistedState as TripStoreState;
+        }
+        const s = persistedState as Partial<TripStoreState>;
+        const rawTrips = Array.isArray(s.trips) ? s.trips : createSeedTrips();
+        const { trips, activeTripId, idMap } = normalizeTripsCollection(
+          rawTrips,
+          s.activeTripId || ''
+        );
+
+        const remapIds = (arr?: string[]) =>
+          Array.isArray(arr)
+            ? Array.from(new Set(arr.map((id) => idMap.get(id) ?? id)))
+            : [];
+
+        return {
+          ...s,
+          trips,
+          activeTripId,
+          dirtyTripIds: remapIds(s.dirtyTripIds),
+          deletedTripIds: remapIds(s.deletedTripIds),
+          cloudOwnerUserId: s.cloudOwnerUserId ?? null,
+          lastCloudSyncAt: s.lastCloudSyncAt ?? null,
+          supabaseUrlOverride: s.supabaseUrlOverride ?? '',
+          supabaseAnonKeyOverride: s.supabaseAnonKeyOverride ?? '',
+        } as TripStoreState;
+      },
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        const needsNorm = state.trips.some(
+          (t) =>
+            !isValidUuid(t.id) ||
+            t.days.some((d) => d.items.some((p) => !p.id)) ||
+            t.wishlist.some((p) => !p.id)
+        );
+        if (needsNorm) {
+          const { trips, activeTripId } = normalizeTripsCollection(
+            state.trips,
+            state.activeTripId
+          );
+          useTripStore.setState({ trips, activeTripId });
+        }
+      },
       partialize: (state) => ({
         trips: state.trips,
         activeTripId: state.activeTripId,
@@ -1043,6 +1547,12 @@ export const useTripStore = create<TripStoreState>()(
         layoutMode: state.layoutMode,
         splitRatio: state.splitRatio,
         geoapifyApiKey: state.geoapifyApiKey,
+        dirtyTripIds: state.dirtyTripIds,
+        deletedTripIds: state.deletedTripIds,
+        cloudOwnerUserId: state.cloudOwnerUserId,
+        lastCloudSyncAt: state.lastCloudSyncAt,
+        supabaseUrlOverride: state.supabaseUrlOverride,
+        supabaseAnonKeyOverride: state.supabaseAnonKeyOverride,
       }),
     }
   )
@@ -1060,4 +1570,3 @@ export function useActiveTrip(): Trip {
       s.trips[0]
   );
 }
-

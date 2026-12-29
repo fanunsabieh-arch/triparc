@@ -17,7 +17,7 @@ import {
   syncDayTransits,
 } from './geo';
 import { getGoogleMapsPlaceUrl } from './externalMaps';
-import { generateId } from '../store/useTripStore';
+import { generateId, generateTripUuid, isValidUuid } from '../store/useTripStore';
 
 export function serializeTripToJson(trip: Trip): string {
   return JSON.stringify(
@@ -162,9 +162,9 @@ export function parseImportedTripJson(
 
     const trip: Trip = {
       id:
-        typeof candidate.id === 'string' && candidate.id
+        typeof candidate.id === 'string' && isValidUuid(candidate.id)
           ? candidate.id
-          : generateId('trip'),
+          : generateTripUuid(),
       title:
         typeof candidate.title === 'string' && candidate.title.trim()
           ? candidate.title.trim()

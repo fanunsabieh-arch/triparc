@@ -15,6 +15,14 @@
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png" />
     <title>拾途 · TripArc — 手机/桌面交互式旅行地图规划</title>
+    <script>
+      // =========================================================================
+      // TripArc (拾途) Supabase 云同步配置（复用与 TriLex 相同的 Supabase 项目）
+      // ⚠️ 安全提示：切勿将 service_role / secret key 填入前端，仅使用 anon / publishable key + RLS！
+      // =========================================================================
+      window.TRIPARC_SUPABASE_URL = 'https://zoammjdqkuyenxuljrzr.supabase.co';
+      window.TRIPARC_SUPABASE_ANON_KEY = 'sb_publishable_LpobyYu3UOH8S3yc4paahw_bOqn0WAa';
+    </script>
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-indigo-100 selection:text-indigo-900">
     <div id="root"></div>

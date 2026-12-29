@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTripStore } from './store/useTripStore';
 import { useIsMobile } from './hooks/useIsMobile';
+import { useCloudSyncController } from './hooks/useCloudSyncController';
 import { TopHeader } from './components/TopHeader';
 import { SharedTripBanner } from './components/SharedTripBanner';
 import { ResizableSplitLayout } from './components/ResizableSplitLayout';
@@ -11,6 +12,7 @@ import { PlaceDetailDrawer } from './components/PlaceDetailDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { ExportModal } from './components/ExportModal';
 import { ShareModal } from './components/ShareModal';
+import { CloudConflictModal } from './components/CloudConflictModal';
 import { PrintItineraryView } from './components/PrintItineraryView';
 import { ToastBar } from './components/ToastBar';
 import { decodeTripFromShareInput } from './utils/shareCodec';
@@ -27,6 +29,8 @@ export default function App() {
   const setSplitRatio = useTripStore((s) => s.setSplitRatio);
   const enterSharedPreview = useTripStore((s) => s.enterSharedPreview);
   const showToast = useTripStore((s) => s.showToast);
+
+  const cloud = useCloudSyncController();
 
   const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number } | null>(
     { lat: 35.68, lng: 139.75 }
@@ -58,7 +62,7 @@ export default function App() {
     setDeferredInstallPrompt(null);
   };
 
-  // Detect & decode shared trip links (#share=d1... / #share=u1...) on mount and hash change
+  // Detect & decode shared trip links (#share=d3... / d2... / u2... / d1... / u1...) on mount and hash change
   useEffect(() => {
     const checkShareHash = async () => {
       const hash = window.location.hash;
@@ -115,11 +119,17 @@ export default function App() {
         <SettingsModal
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
+          cloud={cloud}
           deferredInstallPrompt={deferredInstallPrompt}
           onTriggerInstall={handleTriggerInstall}
         />
         <ExportModal open={exportOpen} onClose={() => setExportOpen(false)} />
         <ShareModal open={shareOpen} onClose={() => setShareOpen(false)} />
+        <CloudConflictModal
+          onKeepRemote={cloud.resolveKeepRemote}
+          onKeepLocal={cloud.resolveKeepLocal}
+          onSaveLocalCopy={cloud.resolveSaveLocalCopy}
+        />
         <ToastBar />
       </div>
 

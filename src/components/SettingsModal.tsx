@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { useActiveTrip, useTripStore } from '../store/useTripStore';
 import { CURRENCY_META, CurrencyCode } from '../types/trip';
+import type { CloudSyncController } from '../hooks/useCloudSyncController';
+import { CloudSyncSection } from './CloudSyncSection';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -23,6 +25,7 @@ interface BeforeInstallPromptEvent extends Event {
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
+  cloud: CloudSyncController;
   deferredInstallPrompt?: BeforeInstallPromptEvent | null;
   onTriggerInstall?: () => void;
 }
@@ -30,6 +33,7 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   onClose,
+  cloud,
   deferredInstallPrompt,
   onTriggerInstall,
 }) => {
@@ -88,8 +92,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-5 text-xs">
+          {/* Section 0: Supabase Cloud Sync & Muse API */}
+          <CloudSyncSection cloud={cloud} />
+
           {/* Section 1: Trip Info */}
-          <section className="space-y-2.5">
+          <section className="space-y-2.5 pt-4 border-t border-slate-100">
             <div className="flex items-center gap-1.5 font-semibold text-slate-800">
               <Calendar className="w-4 h-4 text-indigo-500" />
               当前行程信息

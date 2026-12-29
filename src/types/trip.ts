@@ -66,6 +66,12 @@ export interface Trip {
   exchangeRates: Record<CurrencyCode, number>;
   days: DayPlan[];
   wishlist: PlaceItem[];
+  /** Local/cloud creation timestamp (epoch ms) */
+  createdAt?: number;
+  /** Last modified timestamp (epoch ms), used for login merge */
+  updatedAt?: number;
+  /** Cloud optimistic-lock version from Supabase `trips.version` */
+  version?: number;
 }
 
 export const DAY_COLORS = [

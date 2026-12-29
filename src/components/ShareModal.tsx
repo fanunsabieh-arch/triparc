@@ -34,9 +34,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
   const showToast = useTripStore((s) => s.showToast);
 
   const [tab, setTab] = useState<'link' | 'poster' | 'chat'>('link');
-  const [shareUrl, setShareUrl] = useState('');
-  const [qrUrl, setQrUrl] = useState('');
-  const [qrIsLite, setQrIsLite] = useState(false);
+  const [fullShareUrl, setFullShareUrl] = useState('');
+  const [liteShareUrl, setLiteShareUrl] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [qrTooLong, setQrTooLong] = useState(false);
   const [buildingLink, setBuildingLink] = useState(false);
@@ -46,7 +45,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
   const [buildingPoster, setBuildingPoster] = useState(false);
 
   const [includeLinkInChat, setIncludeLinkInChat] = useState(true);
-  const [copiedKey, setCopiedKey] = useState<'link' | 'chat' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'full' | 'lite' | 'chat' | null>(
+    null
+  );
 
   // Paste friend's share link input
   const [incomingLink, setIncomingLink] = useState('');
@@ -61,7 +62,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  // Generate compressed share link + guaranteed crisp local QR code on open
+  // Generate BOTH v3 Detailed link and v3 Lite link + crisp scannable QR code on open
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -69,28 +70,21 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
     const run = async () => {
       setBuildingLink(true);
       setQrDataUrl('');
-      setQrUrl('');
-      setQrIsLite(false);
+      setFullShareUrl('');
+      setLiteShareUrl('');
       setQrTooLong(false);
       try {
-        const { url: fullUrl } = await buildShareUrl(trip, { lite: false });
+        const [{ url: fullUrl }, { url: liteUrl }] = await Promise.all([
+          buildShareUrl(trip, { lite: false }),
+          buildShareUrl(trip, { lite: true }),
+        ]);
         if (cancelled) return;
-        setShareUrl(fullUrl);
 
-        // If full URL is compact enough for fast scanning, use it directly;
-        // otherwise automatically generate a crisp scannable Lite QR (keeps all days/places/coords/costs/PlanB)
-        let targetQrUrl = fullUrl;
-        let usedLite = false;
-        if (fullUrl.length > 1800) {
-          const { url: liteUrl } = await buildShareUrl(trip, { lite: true });
-          if (cancelled) return;
-          targetQrUrl = liteUrl;
-          usedLite = true;
-        }
+        setFullShareUrl(fullUrl);
+        setLiteShareUrl(liteUrl);
 
-        setQrUrl(targetQrUrl);
-        setQrIsLite(usedLite);
-
+        // QR always prefers v3 Lite URL for fast, low-density mobile camera scanning
+        const targetQrUrl = liteUrl;
         if (targetQrUrl.length <= 2400) {
           const qr = await QRCode.toDataURL(targetQrUrl, {
             width: 260,
@@ -143,12 +137,16 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
     };
   }, [open, tab, trip, showToast]);
 
+  // Chat summary uses compact lite link so WeChat messages stay clean
   const chatText = useMemo(
     () =>
       open
-        ? generateChatShareText(trip, includeLinkInChat ? shareUrl : undefined)
+        ? generateChatShareText(
+            trip,
+            includeLinkInChat ? liteShareUrl || fullShareUrl : undefined
+          )
         : '',
-    [open, trip, includeLinkInChat, shareUrl]
+    [open, trip, includeLinkInChat, liteShareUrl, fullShareUrl]
   );
 
   if (!open) return null;
@@ -156,15 +154,17 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
   const safeFileBase =
     trip.title.replace(/[\\/:*?"<>|]/g, '_').trim() || 'triparc';
 
-  const copyText = async (text: string, key: 'link' | 'chat') => {
+  const copyText = async (text: string, key: 'full' | 'lite' | 'chat') => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey(null), 1800);
       showToast(
-        key === 'link'
-          ? '分享链接已复制，发给微信/iMessage 好友即可打开'
-          : '微信行程文案已复制到剪贴板',
+        key === 'full'
+          ? `已复制详细版链接（${text.length} 字符，含全部备注）`
+          : key === 'lite'
+            ? `已复制精简版链接（${text.length} 字符，适合转发）`
+            : '微信行程文案已复制到剪贴板',
         'success'
       );
     } catch {
@@ -172,22 +172,26 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
     }
   };
 
+  // System native share defaults to Lite URL for shortest, most reliable forwarding
   const handleNativeShareLink = async () => {
-    if (!shareUrl) return;
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    const targetUrl = liteShareUrl || fullShareUrl;
+    if (!targetUrl) return;
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function'
+    ) {
       try {
         await navigator.share({
           title: `${trip.title} · 拾途行程`,
           text: `我用拾途规划了「${trip.title}」（${trip.days.length}天），点开链接即可在手机上看交互地图路线并保存到本地：`,
-          url: shareUrl,
+          url: targetUrl,
         });
         return;
       } catch (err) {
-        // User canceled share sheet
         if ((err as Error).name === 'AbortError') return;
       }
     }
-    copyText(shareUrl, 'link');
+    copyText(targetUrl, 'lite');
   };
 
   const handleDownloadPoster = () => {
@@ -231,7 +235,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
     try {
       const decoded = await decodeTripFromShareInput(incomingLink.trim());
       if (!decoded) {
-        setIncomingError('未识别到有效的 #share= 行程分享链接，请确认完整粘贴。');
+        setIncomingError(
+          '未识别到有效的 #share= 行程分享链接，请确认完整粘贴。'
+        );
         return;
       }
       enterSharedPreview(decoded);
@@ -269,7 +275,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
                 分享行程给好友
               </h3>
               <p className="text-[11px] text-slate-500 truncate">
-                {trip.title} · 安卓与 iOS 好友均可直接打开
+                {trip.title} · v3 压缩编码 · 兼容旧链接
               </p>
             </div>
           </div>
@@ -326,33 +332,42 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
         <div className="p-4 sm:p-5 overflow-y-auto flex-1 text-xs space-y-4">
           {tab === 'link' && (
             <>
+              {/* Detailed v3 Share Link */}
               <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-100 space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="font-semibold text-indigo-950 text-xs">
-                      纯前端免服务器 · 加密压缩分享链接
-                    </div>
-                    <p className="text-[11px] text-indigo-700/80 mt-0.5 leading-relaxed">
-                      行程坐标、每日顺序、备注与花销直接编码在链接中，好友在手机浏览器打开即可查看完整互动地图，并一键保存到ta自己的手机！
-                    </p>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="font-semibold text-indigo-950 text-xs">
+                    详细版（含全部备注）
                   </div>
+                  {fullShareUrl && (
+                    <span
+                      data-testid="share-full-len"
+                      className="px-2 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-200 text-[10px] font-mono tabular-nums"
+                    >
+                      {fullShareUrl.length} 字符
+                    </span>
+                  )}
                 </div>
+
+                <p className="text-[11px] text-indigo-700/80 leading-relaxed">
+                  完整包含所有天数、坐标、备注、营业时间、攻略链接、花销与待选池；好友点开即可看交互地图并保存到本地。
+                </p>
 
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
                     readOnly
-                    value={buildingLink ? '正在压缩生成分享链接...' : shareUrl}
+                    data-testid="share-full-url-input"
+                    value={buildingLink ? '正在压缩生成 v3 分享链接...' : fullShareUrl}
                     onFocus={(e) => e.currentTarget.select()}
                     className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white border border-indigo-200 text-slate-600 font-mono text-[11px] focus:outline-none"
                   />
                   <button
                     type="button"
-                    disabled={!shareUrl}
-                    onClick={() => copyText(shareUrl, 'link')}
+                    disabled={!fullShareUrl}
+                    onClick={() => copyText(fullShareUrl, 'full')}
                     className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-semibold transition cursor-pointer shrink-0 disabled:opacity-50"
                   >
-                    {copiedKey === 'link' ? (
+                    {copiedKey === 'full' ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-emerald-600" />
                         已复制
@@ -360,7 +375,12 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
                     ) : (
                       <>
                         <Copy className="w-3.5 h-3.5" />
-                        复制
+                        复制详细版
+                        {fullShareUrl && (
+                          <span className="text-[10px] opacity-75 tabular-nums">
+                            ({fullShareUrl.length}字)
+                          </span>
+                        )}
                       </>
                     )}
                   </button>
@@ -369,19 +389,19 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={!shareUrl}
+                    disabled={!liteShareUrl && !fullShareUrl}
                     onClick={handleNativeShareLink}
                     className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-sm transition cursor-pointer disabled:opacity-50"
                   >
                     <Smartphone className="w-4 h-4" />
                     {supportsNativeShare
-                      ? '调用手机系统分享（微信/隔空投送）'
-                      : '一键复制交互分享链接'}
+                      ? '调用系统分享（默认精简版）'
+                      : `一键复制精简版链接${liteShareUrl ? ` (${liteShareUrl.length}字)` : ''}`}
                   </button>
                 </div>
               </div>
 
-              {/* QR Code Card */}
+              {/* Lite v3 Share Link + QR Code Card */}
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 flex flex-col sm:flex-row items-center gap-4">
                 {qrDataUrl ? (
                   <div className="bg-white p-2 rounded-2xl border border-slate-200 shadow-xs shrink-0">
@@ -395,7 +415,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
                   <div className="w-36 h-36 rounded-2xl bg-slate-100 border border-dashed border-slate-300 flex flex-col items-center justify-center text-center p-3 text-slate-500 shrink-0">
                     <QrCode className="w-6 h-6 mb-1 opacity-50" />
                     <span className="text-[10px]">
-                      行程站点较多，建议使用上方链接或长图分享
+                      行程站点过多，建议使用链接或长图分享
                     </span>
                   </div>
                 ) : (
@@ -407,17 +427,18 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
                 <div className="flex-1 text-center sm:text-left space-y-2">
                   <div className="font-semibold text-slate-800 flex items-center justify-center sm:justify-start gap-1.5 flex-wrap">
                     <QrCode className="w-4 h-4 text-indigo-600" />
-                    <span>面对面扫码 / 电脑传手机</span>
-                    {qrIsLite && qrDataUrl && (
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-medium">
-                        扫码快读版
+                    <span>精简版（适合扫码/转发）</span>
+                    {liteShareUrl && (
+                      <span
+                        data-testid="share-lite-len"
+                        className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-mono tabular-nums"
+                      >
+                        {liteShareUrl.length} 字符
                       </span>
                     )}
                   </div>
                   <p className="text-[11px] text-slate-500 leading-relaxed">
-                    {qrIsLite && qrDataUrl
-                      ? '已自动精简冗长备注，确保手机相机秒扫识别（完整保留全部天数、精准坐标、路线顺序、当地原名与花销）；复制上方链接可分享全部详细备注。'
-                      : '同行朋友用手机相机或微信扫一扫即可直接打开这份互动地图行程，并一键保存到自己手机。'}
+                    自动省略冗长备注与待选池，确保手机相机秒扫打开（完整保留全部天数、坐标、顺序、当地原名、预约状态、Plan B、交通与花销）。
                   </p>
                   <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
                     {qrDataUrl && (
@@ -430,21 +451,31 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
                         保存二维码
                       </a>
                     )}
-                    {qrUrl && (
+                    {liteShareUrl && (
                       <button
                         type="button"
-                        onClick={() => copyText(qrUrl, 'link')}
+                        data-testid="copy-lite-btn"
+                        onClick={() => copyText(liteShareUrl, 'lite')}
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 font-medium transition cursor-pointer"
                       >
-                        <Copy className="w-3.5 h-3.5" />
-                        {qrIsLite ? '复制精简短链' : '复制链接'}
+                        {copiedKey === 'lite' ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            已复制
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            复制精简版 ({liteShareUrl.length}字)
+                          </>
+                        )}
                       </button>
                     )}
                   </div>
                 </div>
               </div>
 
-              {/* Open a friend's shared link directly */}
+              {/* Open a friend's shared link directly (supports d3, d2, u2, d1, u1) */}
               <form
                 onSubmit={handleOpenFriendLink}
                 className="pt-2 border-t border-slate-100 space-y-2"
@@ -460,7 +491,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
                       setIncomingLink(e.target.value);
                       setIncomingError('');
                     }}
-                    placeholder="粘贴含 #share=... 的好友行程链接"
+                    placeholder="支持新 v3 (#share=d3...) 及旧版 (#share=d2...) 链接"
                     className="flex-1 px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500"
                   />
                   <button
@@ -537,7 +568,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
                     onChange={(e) => setIncludeLinkInChat(e.target.checked)}
                     className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                   />
-                  <span>末尾附带交互式地图链接</span>
+                  <span>末尾附带精简交互地图链接</span>
                 </label>
 
                 <button

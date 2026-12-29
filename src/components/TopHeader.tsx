@@ -11,6 +11,9 @@ import {
   KeyRound,
   RotateCcw,
   Share2,
+  Cloud,
+  AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import { useActiveTrip, useTripStore } from '../store/useTripStore';
 import { CURRENCY_META, CurrencyCode } from '../types/trip';
@@ -29,6 +32,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 }) => {
   const trips = useTripStore((s) => s.trips);
   const geoapifyApiKey = useTripStore((s) => s.geoapifyApiKey);
+  const cloudUser = useTripStore((s) => s.cloudUser);
+  const cloudSyncStatus = useTripStore((s) => s.cloudSyncStatus);
+  const requestCloudPull = useTripStore((s) => s.requestCloudPull);
   const setActiveTrip = useTripStore((s) => s.setActiveTrip);
   const createTrip = useTripStore((s) => s.createTrip);
   const deleteTrip = useTripStore((s) => s.deleteTrip);
@@ -112,7 +118,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           <div className="relative" ref={menuRef}>
             <button
               type="button"
-              onClick={() => setMenuOpen((o) => !o)}
+              onClick={() => {
+                setMenuOpen((o) => {
+                  const next = !o;
+                  if (next && cloudUser) {
+                    requestCloudPull();
+                  }
+                  return next;
+                });
+              }}
               className="flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg hover:bg-slate-100 text-[13px] sm:text-sm font-semibold text-slate-800 transition max-w-[190px] sm:max-w-[260px] cursor-pointer"
             >
             <span className="truncate">{trip.title}</span>
@@ -121,8 +135,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
           {menuOpen && (
             <div className="absolute left-0 top-full mt-1.5 w-80 bg-white rounded-2xl shadow-2xl border border-slate-200 p-2 z-50">
-              <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                我的行程（本地存储）
+              <div className="px-2 py-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>{cloudUser ? '我的行程（云同步已开启）' : '我的行程（本地存储）'}</span>
+                {cloudUser && cloudSyncStatus === 'syncing' && (
+                  <Loader2 className="w-3 h-3 animate-spin text-indigo-500" />
+                )}
               </div>
               <div className="max-h-52 overflow-y-auto space-y-0.5 my-1">
                 {trips.map((t) => {
@@ -296,14 +313,26 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           type="button"
           onClick={onOpenSettings}
           className="flex items-center gap-1.5 px-1.5 sm:px-2 py-1 sm:py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 border border-slate-200/80 transition cursor-pointer"
-          title="汇率、安装到手机桌面与 Geoapify API Key 设置"
+          title={
+            cloudUser
+              ? `已登录 ${cloudUser.email} · 云同步与设置`
+              : '云同步登录、汇率、Muse API 与设置'
+          }
         >
-          {geoapifyApiKey ? (
+          {cloudSyncStatus === 'conflict' ? (
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+          ) : cloudSyncStatus === 'syncing' ? (
+            <Loader2 className="w-3.5 h-3.5 text-indigo-600 animate-spin" />
+          ) : cloudUser ? (
+            <Cloud className="w-3.5 h-3.5 text-emerald-600" />
+          ) : geoapifyApiKey ? (
             <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
           ) : (
             <Settings className="w-3.5 h-3.5 text-slate-500" />
           )}
-          <span className="hidden sm:inline">设置</span>
+          <span className="hidden sm:inline">
+            {cloudUser ? '云同步 / 设置' : '设置'}
+          </span>
         </button>
 
         <button
