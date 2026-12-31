@@ -190,7 +190,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         onClick={() => {
           if (!isOverlay) openPlaceDetail(place.id);
         }}
-        className={`group relative rounded-lg border transition-all select-none cursor-pointer px-2 py-1.5 ${
+        className={`group relative rounded-xl border transition-all select-none cursor-pointer px-2.5 py-2 ${
           isOverlay
             ? 'bg-white border-indigo-400 shadow-2xl ring-2 ring-indigo-500/20'
             : isDragging
@@ -216,7 +216,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
 
           <span
             data-testid={`place-seq-badge-${place.id}`}
-            className="min-w-[26px] h-[18px] px-1 rounded-full text-[9.5px] font-bold flex items-center justify-center shrink-0 bg-white tabular-nums"
+            className="min-w-[28px] h-5 px-1.5 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 bg-white tabular-nums"
             style={{
               border: `1.5px solid ${dayColor}`,
               color: dayColor,
@@ -226,17 +226,17 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             {displaySeq}
           </span>
 
-          <h4 className="text-[12px] font-semibold text-slate-800 leading-tight truncate min-w-0 flex-1">
+          <h4 className="text-[12.5px] font-semibold text-slate-800 leading-snug truncate min-w-0 flex-1">
             {place.name}
           </h4>
 
           <span
-            className={`inline-flex items-center text-[9.5px] font-medium px-1 py-0 rounded shrink-0 ${cat.bgClass} ${cat.textClass}`}
+            className={`inline-flex items-center text-[10px] font-medium px-1.5 py-0.5 rounded shrink-0 ${cat.bgClass} ${cat.textClass}`}
           >
             {cat.label}
           </span>
 
-          <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+          <span className="text-[10.5px] text-slate-400 tabular-nums shrink-0">
             {formatDuration(place.stayMinutes)}
           </span>
 
@@ -294,7 +294,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
 
         {/* Optional Single-Line Compact Meta / Note Teaser */}
         {showCompactSubRow && (
-          <div className="mt-1 pl-[42px] flex items-center gap-1.5 text-[10.5px] text-slate-500 min-w-0">
+          <div className="mt-1.5 pl-[44px] flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0">
             {place.bookingStatus !== 'none' && (
               <span
                 className={`px-1 py-0 rounded text-[9.5px] font-medium shrink-0 ${booking.badgeClass}`}

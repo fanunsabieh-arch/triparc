@@ -112,7 +112,7 @@ export const TransitSegmentBar: React.FC<TransitSegmentBarProps> = ({
     return (
       <div
         data-testid={`transit-segment-bar-${from.id}`}
-        className="relative pl-4 py-0.5 flex items-center justify-between gap-2 text-[10px] text-slate-400"
+        className="relative pl-4 py-1 flex items-center justify-between gap-2 text-[10.5px] text-slate-400"
       >
         <div
           className="absolute left-[8px] top-0 bottom-0 w-0.5 rounded-full opacity-35"

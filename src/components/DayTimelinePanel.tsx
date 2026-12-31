@@ -537,7 +537,7 @@ const DaySection: React.FC<DaySectionProps> = ({
                   {kids.length > 0 && isExpanded && (
                     <div
                       data-testid={`nested-children-${place.id}`}
-                      className="ml-4 sm:ml-6 pl-2.5 sm:pl-3 py-0.5 space-y-1 border-l-2 rounded-bl-lg"
+                      className="ml-3 sm:ml-5 pl-2 sm:pl-2.5 py-1 space-y-1.5 border-l-2 rounded-bl-lg"
                       style={{ borderColor: `${day.color}60` }}
                     >
                       {kids.map((child, cIdx) => {
