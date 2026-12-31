@@ -4,6 +4,8 @@ import {
   CURRENCY_META,
   CurrencyCode,
   DAY_COLORS,
+  NoteCard,
+  NoteCardKind,
   PlaceCategory,
   PlaceItem,
   TRANSIT_MODE_META,
@@ -19,6 +21,13 @@ import {
   suggestTransitMode,
   syncDayTransits,
 } from './geo';
+import {
+  NOTE_CARD_KINDS,
+  generateNoteCardId,
+  getPlaceNoteCards,
+  normalizePlaceNoteFields,
+  serializeNoteCardsToLegacyNotes,
+} from './noteCards';
 import { generateId, generateTripUuid } from '../store/useTripStore';
 
 const CAT_LIST: PlaceCategory[] = [
@@ -88,13 +97,102 @@ type TripTupleV2 = [
 //     bits 9..11 : currency (0=same as baseCurrency, 1..5=CUR_LIST[v-1])
 // - Positional array tuple (zero per-place object key overhead; trailing empty/0 trimmed):
 //     [0: name, 1: dLat, 2: dLng, 3: flags, 4: localName, 5: stayMin(!=60 ? m : 0),
-//      6: cost, 7: manualTransitDur, 8: notes, 9: openHours, 10: url(https:// stripped)]
+//      6: cost, 7: manualTransitDur, 8: notes (string) OR CardTupleV3[],
+//      9: openHours, 10: url(https:// stripped)]
+//   Slot 8 polymorphism keeps full backward compatibility with earlier v3 links:
+//     - string: legacy plain notes, single simple note card, or lite-mode trimmed notes summary
+//     - CardTupleV3[]: [kindIdx | (done ? 8 : 0), body, title?] for full structured noteCards
 // - Top-level short-key object `{ t, s, b?, r?, d, w? }` with YYYYMMDD integer startDate.
 // - Default day titles ("第 N 天行程"), default colors, internal IDs, timestamps,
 //   routeGeoJson, and default exchange rates are omitted and restored on decode.
 // =============================================================================
 
-type PlaceTupleV3 = Array<string | number>;
+type CardTupleV3 = [number, string] | [number, string, string];
+type PlaceTupleV3 = Array<string | number | CardTupleV3[]>;
+
+function packLiteNoteSummary(place: PlaceItem): string {
+  const cards = getPlaceNoteCards(place);
+  const full =
+    cards.length > 0
+      ? serializeNoteCardsToLegacyNotes(cards)
+      : place.notes || '';
+  const collapsed = full
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(' · ');
+  // Keep very short tips (<= 18 chars) as plain notes text; auto-drop long notes so lite links & QR stay compact
+  if (!collapsed || collapsed.length > 18) return '';
+  return collapsed;
+}
+
+function packNoteSlotV3(
+  place: PlaceItem,
+  lite: boolean,
+  omitNotesInLite = false
+): string | CardTupleV3[] {
+  if (lite) {
+    return omitNotesInLite ? '' : packLiteNoteSummary(place);
+  }
+  const cards = getPlaceNoteCards(place);
+  if (cards.length === 0) return '';
+
+  // Single plain untitled undone 'note' card -> pack as bare string (0 array overhead)
+  if (
+    cards.length === 1 &&
+    cards[0].kind === 'note' &&
+    !cards[0].title.trim() &&
+    !cards[0].done
+  ) {
+    return cards[0].body;
+  }
+
+  return cards.map((card): CardTupleV3 => {
+    const kIdx = Math.max(0, NOTE_CARD_KINDS.indexOf(card.kind));
+    const meta = (kIdx & 0x7) | (card.done ? 8 : 0);
+    const title = card.title.trim();
+    return title ? [meta, card.body, title] : [meta, card.body];
+  });
+}
+
+function unpackNoteSlotV3(
+  rawSlot: unknown,
+  placeId: string
+): { notes: string; noteCards: NoteCard[] } {
+  if (Array.isArray(rawSlot)) {
+    const cards: NoteCard[] = [];
+    for (const entry of rawSlot) {
+      if (!Array.isArray(entry)) continue;
+      const meta = Number(entry[0] ?? 0);
+      const kind: NoteCardKind = NOTE_CARD_KINDS[meta & 0x7] ?? 'note';
+      const done = (meta & 8) === 8;
+      const body = entry[1] !== undefined && entry[1] !== null ? String(entry[1]) : '';
+      const title = entry[2] !== undefined && entry[2] !== null ? String(entry[2]) : '';
+      cards.push({
+        id: generateNoteCardId(),
+        title,
+        body,
+        kind,
+        done,
+      });
+    }
+    return {
+      noteCards: cards,
+      notes: serializeNoteCardsToLegacyNotes(cards),
+    };
+  }
+
+  const rawText = typeof rawSlot === 'string' ? rawSlot : '';
+  const migrated = normalizePlaceNoteFields({
+    id: placeId,
+    notes: rawText,
+    noteCards: undefined,
+  });
+  return {
+    notes: migrated.notes,
+    noteCards: migrated.noteCards,
+  };
+}
 
 type DayTupleV3 =
   | [string, PlaceTupleV3[]]
@@ -146,7 +244,8 @@ function packPlaceV3(
   nextMain: PlaceItem | undefined,
   baseCurIdx: number,
   lite: boolean,
-  coordState: { lastLat: number; lastLng: number; hasAnchor: boolean }
+  coordState: { lastLat: number; lastLng: number; hasAnchor: boolean },
+  omitNotesInLite = false
 ): PlaceTupleV3 {
   const latInt = Math.round(p.lat * 1e5);
   const lngInt = Math.round(p.lng * 1e5);
@@ -207,15 +306,19 @@ function packPlaceV3(
     staySlot,
     costSlot,
     manualDur,
-    lite ? '' : p.notes?.trim() || '',
+    packNoteSlotV3(p, lite, omitNotesInLite),
     lite ? '' : p.openingHoursNote?.trim() || '',
     lite ? '' : p.externalUrl?.trim() ? packUrlV3(p.externalUrl) : '',
   ];
 
-  // Trim trailing empty strings and zero defaults so lite & sparse places stay tiny
+  // Trim trailing empty strings, empty arrays, and zero defaults so lite & sparse places stay tiny
   while (tuple.length > 3) {
     const last = tuple[tuple.length - 1];
-    if (last === '' || last === 0) {
+    if (
+      last === '' ||
+      last === 0 ||
+      (Array.isArray(last) && last.length === 0)
+    ) {
       tuple.pop();
     } else {
       break;
@@ -250,16 +353,17 @@ function unpackPlaceV3(
   const currency =
     curCode >= 1 && CUR_LIST[curCode - 1] ? CUR_LIST[curCode - 1] : baseCurrency;
 
+  const placeId = generateId('place');
   const localName = tuple[4] ? String(tuple[4]) : '';
   const stayRaw = Number(tuple[5] ?? 0);
   const costRaw = Number(tuple[6] ?? 0);
   const manualDurRaw = Number(tuple[7] ?? 0);
-  const notes = tuple[8] ? String(tuple[8]) : '';
+  const { notes, noteCards } = unpackNoteSlotV3(tuple[8], placeId);
   const openingHoursNote = tuple[9] ? String(tuple[9]) : '';
   const externalUrl = tuple[10] ? unpackUrlV3(String(tuple[10])) : '';
 
   const item: PlaceItem = {
-    id: generateId('place'),
+    id: placeId,
     name,
     localName,
     lat: latInt / 1e5,
@@ -272,6 +376,7 @@ function unpackPlaceV3(
     cost: Number.isFinite(costRaw) && costRaw > 0 ? costRaw : 0,
     currency,
     notes,
+    noteCards,
     externalUrl,
     isPlanB,
   };
@@ -395,7 +500,7 @@ function unpackPlaceV2(
   const modeIdx = t[13] !== undefined ? Number(t[13]) : -1;
   const manualDur = Number(t[14] ?? 0);
 
-  const item: PlaceItem = {
+  const item: PlaceItem = normalizePlaceNoteFields({
     id: generateId('place'),
     name,
     localName,
@@ -411,7 +516,7 @@ function unpackPlaceV2(
     notes,
     externalUrl,
     isPlanB,
-  };
+  });
 
   if (!isPlanB && modeIdx >= 0 && MODE_LIST[modeIdx]) {
     item.transitToNext = {
@@ -434,7 +539,7 @@ function unpackPlaceV1(
       ? CUR_LIST[cp.cu]
       : CUR_LIST[baseCurIdx] || 'CNY';
 
-  const item: PlaceItem = {
+  const item: PlaceItem = normalizePlaceNoteFields({
     id: generateId('place'),
     name: String(cp.n || '未命名地点'),
     localName: cp.ln ? String(cp.ln) : '',
@@ -452,7 +557,7 @@ function unpackPlaceV1(
     notes: cp.no ? String(cp.no) : '',
     externalUrl: cp.u ? String(cp.u) : '',
     isPlanB: cp.pb === 1,
-  };
+  });
 
   if (cp.tm !== undefined && MODE_LIST[cp.tm]) {
     item.transitToNext = {
@@ -610,9 +715,10 @@ async function decompressDeflateRaw(data: Uint8Array): Promise<Uint8Array> {
  */
 export async function encodeTripToShareToken(
   trip: Trip,
-  options: { lite?: boolean; forceV2?: boolean } = {}
+  options: { lite?: boolean; forceV2?: boolean; omitNotesInLite?: boolean } = {}
 ): Promise<string> {
   const lite = Boolean(options.lite);
+  const omitNotesInLite = Boolean(options.omitNotesInLite);
 
   // Explicit v2 mode (for testing or fallback)
   if (options.forceV2) {
@@ -644,7 +750,14 @@ export async function encodeTripToShareToken(
     }
 
     const packedPlaces = day.items.map((p) =>
-      packPlaceV3(p, nextMainById.get(p.id), baseCurIdx, lite, coordState)
+      packPlaceV3(
+        p,
+        nextMainById.get(p.id),
+        baseCurIdx,
+        lite,
+        coordState,
+        omitNotesInLite
+      )
     );
 
     const defaultTitle = `第 ${idx + 1} 天行程`;
@@ -703,7 +816,7 @@ export async function encodeTripToShareToken(
  */
 export async function buildShareUrl(
   trip: Trip,
-  options: { lite?: boolean; forceV2?: boolean } = {}
+  options: { lite?: boolean; forceV2?: boolean; omitNotesInLite?: boolean } = {}
 ): Promise<{
   url: string;
   token: string;

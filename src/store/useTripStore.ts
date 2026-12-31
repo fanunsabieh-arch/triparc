@@ -20,6 +20,11 @@ import {
   optimizeDayOrderNearestNeighbor,
   formatDistance,
 } from '../utils/geo';
+import {
+  normalizePlaceNoteFields,
+  sanitizeNoteCardsArray,
+  serializeNoteCardsToLegacyNotes,
+} from '../utils/noteCards';
 import type { CloudConflictInfo } from '../services/supabaseSync';
 
 const UUID_REGEX =
@@ -65,10 +70,13 @@ export function normalizeTripRecord(trip: Trip): Trip {
   }
 
   const normalizedDays: DayPlan[] = (trip.days || []).map((day, dIdx) => {
-    const items = (day.items || []).map((p) => ({
-      ...p,
-      id: p.id && p.id.trim() ? p.id.trim() : generateId('place'),
-    }));
+    const items = (day.items || []).map((p) => {
+      const id = p.id && p.id.trim() ? p.id.trim() : generateId('place');
+      return normalizePlaceNoteFields({
+        ...p,
+        id,
+      });
+    });
     return {
       ...day,
       id: day.id && day.id.trim() ? day.id.trim() : generateId('day'),
@@ -78,11 +86,14 @@ export function normalizeTripRecord(trip: Trip): Trip {
     };
   });
 
-  const normalizedWishlist: PlaceItem[] = (trip.wishlist || []).map((p) => ({
-    ...p,
-    id: p.id && p.id.trim() ? p.id.trim() : generateId('place'),
-    isPlanB: false,
-  }));
+  const normalizedWishlist: PlaceItem[] = (trip.wishlist || []).map((p) => {
+    const id = p.id && p.id.trim() ? p.id.trim() : generateId('place');
+    return normalizePlaceNoteFields({
+      ...p,
+      id,
+      isPlanB: false,
+    });
+  });
 
   const createdAt =
     typeof trip.createdAt === 'number' && Number.isFinite(trip.createdAt)
@@ -776,10 +787,12 @@ export const useTripStore = create<TripStoreState>()(
             dayIndex: idx + 1,
             color: d.color || DAY_COLORS[idx % DAY_COLORS.length],
             items: syncDayTransits(
-              (d.items || []).map((p) => ({
-                ...p,
-                id: p.id && p.id.trim() ? p.id.trim() : generateId('place'),
-              }))
+              (d.items || []).map((p) =>
+                normalizePlaceNoteFields({
+                  ...p,
+                  id: p.id && p.id.trim() ? p.id.trim() : generateId('place'),
+                })
+              )
             ),
           }));
 
@@ -816,11 +829,13 @@ export const useTripStore = create<TripStoreState>()(
                     items: [],
                   },
                 ],
-            wishlist: (incoming.wishlist || []).map((p) => ({
-              ...p,
-              id: p.id && p.id.trim() ? p.id.trim() : generateId('place'),
-              isPlanB: false,
-            })),
+            wishlist: (incoming.wishlist || []).map((p) =>
+              normalizePlaceNoteFields({
+                ...p,
+                id: p.id && p.id.trim() ? p.id.trim() : generateId('place'),
+                isPlanB: false,
+              })
+            ),
           };
 
           const exists = state.trips.some((t) => t.id === cleanTrip.id);
@@ -1074,12 +1089,12 @@ export const useTripStore = create<TripStoreState>()(
         }),
 
       addPlace: (targetContainerId, placeInput, insertIndex) => {
-        const newPlace: PlaceItem = {
+        const newPlace: PlaceItem = normalizePlaceNoteFields({
           ...placeInput,
           id: generateId('place'),
           isPlanB:
             targetContainerId === 'wishlist' ? false : placeInput.isPlanB,
-        };
+        });
 
         set((state) => {
           const mutated = mutateActiveTripInState(state, (trip) => {
@@ -1134,39 +1149,66 @@ export const useTripStore = create<TripStoreState>()(
       },
 
       updatePlace: (placeId, patch) =>
-        set((state) => ({
-          ...mutateActiveTripInState(state, (trip) => {
-            const inWish = trip.wishlist.some((p) => p.id === placeId);
-            if (inWish) {
+        set((state) => {
+          const applyPlacePatch = (
+            existing: PlaceItem,
+            forceNotPlanB: boolean
+          ): PlaceItem => {
+            const merged: PlaceItem = {
+              ...existing,
+              ...patch,
+              ...(forceNotPlanB ? { isPlanB: false } : {}),
+            };
+            if (patch.noteCards !== undefined) {
+              const sanitized = sanitizeNoteCardsArray(patch.noteCards);
+              merged.noteCards = sanitized;
+              merged.notes = serializeNoteCardsToLegacyNotes(sanitized);
+            } else if (patch.notes !== undefined) {
+              const migrated = normalizePlaceNoteFields({
+                id: merged.id,
+                notes: patch.notes,
+                noteCards: undefined,
+              });
+              merged.noteCards = migrated.noteCards;
+              merged.notes = migrated.notes;
+            }
+            return merged;
+          };
+
+          return {
+            ...mutateActiveTripInState(state, (trip) => {
+              const inWish = trip.wishlist.some((p) => p.id === placeId);
+              if (inWish) {
+                return {
+                  ...trip,
+                  wishlist: trip.wishlist.map((p) =>
+                    p.id === placeId ? applyPlacePatch(p, true) : p
+                  ),
+                };
+              }
               return {
                 ...trip,
-                wishlist: trip.wishlist.map((p) =>
-                  p.id === placeId ? { ...p, ...patch, isPlanB: false } : p
-                ),
+                days: trip.days.map((day) => {
+                  if (!day.items.some((p) => p.id === placeId)) return day;
+                  const coordsChanged =
+                    patch.lat !== undefined || patch.lng !== undefined;
+                  const updatedItems = day.items.map((p) => {
+                    if (p.id !== placeId) return p;
+                    const merged = applyPlacePatch(p, false);
+                    if (coordsChanged && merged.transitToNext?.routeGeoJson) {
+                      merged.transitToNext = {
+                        ...merged.transitToNext,
+                        routeGeoJson: undefined,
+                      };
+                    }
+                    return merged;
+                  });
+                  return { ...day, items: syncDayTransits(updatedItems) };
+                }),
               };
-            }
-            return {
-              ...trip,
-              days: trip.days.map((day) => {
-                if (!day.items.some((p) => p.id === placeId)) return day;
-                const coordsChanged =
-                  patch.lat !== undefined || patch.lng !== undefined;
-                const updatedItems = day.items.map((p) => {
-                  if (p.id !== placeId) return p;
-                  const merged = { ...p, ...patch };
-                  if (coordsChanged && merged.transitToNext?.routeGeoJson) {
-                    merged.transitToNext = {
-                      ...merged.transitToNext,
-                      routeGeoJson: undefined,
-                    };
-                  }
-                  return merged;
-                });
-                return { ...day, items: syncDayTransits(updatedItems) };
-              }),
-            };
-          }),
-        })),
+            }),
+          };
+        }),
 
       deletePlace: (placeId) =>
         set((state) => ({
@@ -1495,7 +1537,7 @@ export const useTripStore = create<TripStoreState>()(
     }),
     {
       name: 'triparc-storage',
-      version: 2,
+      version: 3,
       migrate: (persistedState: unknown) => {
         if (!persistedState || typeof persistedState !== 'object') {
           return persistedState as TripStoreState;
@@ -1529,8 +1571,10 @@ export const useTripStore = create<TripStoreState>()(
         const needsNorm = state.trips.some(
           (t) =>
             !isValidUuid(t.id) ||
-            t.days.some((d) => d.items.some((p) => !p.id)) ||
-            t.wishlist.some((p) => !p.id)
+            t.days.some((d) =>
+              d.items.some((p) => !p.id || !Array.isArray(p.noteCards))
+            ) ||
+            t.wishlist.some((p) => !p.id || !Array.isArray(p.noteCards))
         );
         if (needsNorm) {
           const { trips, activeTripId } = normalizeTripsCollection(

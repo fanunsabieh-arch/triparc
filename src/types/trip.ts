@@ -10,6 +10,16 @@ export type PlaceCategory =
 
 export type BookingStatus = 'none' | 'todo' | 'booked';
 
+export type NoteCardKind = 'note' | 'shopping' | 'tip' | 'transport';
+
+export interface NoteCard {
+  id: string;
+  title: string;
+  body: string;
+  kind: NoteCardKind;
+  done: boolean;
+}
+
 export type TransitMode = 'walk' | 'transit' | 'drive' | 'flight';
 
 export type MapStyleId = 'liberty' | 'positron';
@@ -43,7 +53,10 @@ export interface PlaceItem {
   bookingStatus: BookingStatus;
   cost: number;
   currency: CurrencyCode;
+  /** Compatibility plain-text summary auto-synced from noteCards bodies */
   notes: string;
+  /** Structured note cards (note / shopping / tip / transport) */
+  noteCards?: NoteCard[];
   externalUrl: string;
   isPlanB: boolean;
   transitToNext?: TransitInfo;
@@ -175,6 +188,56 @@ export const BOOKING_STATUS_META: Record<
   none: { label: '无需预约', badgeClass: 'bg-slate-100 text-slate-600' },
   todo: { label: '待预约', badgeClass: 'bg-amber-50 text-amber-700 border border-amber-200' },
   booked: { label: '已预约', badgeClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200' },
+};
+
+export const NOTE_CARD_KIND_META: Record<
+  NoteCardKind,
+  {
+    label: string;
+    shortLabel: string;
+    accentColor: string;
+    stripeClass: string;
+    surfaceClass: string;
+    badgeClass: string;
+    iconClass: string;
+  }
+> = {
+  note: {
+    label: '普通备注',
+    shortLabel: '备注',
+    accentColor: '#64748B',
+    stripeClass: 'border-l-slate-400',
+    surfaceClass: 'bg-slate-50/90 border-slate-200/80',
+    badgeClass: 'bg-slate-200/70 text-slate-700',
+    iconClass: 'text-slate-500',
+  },
+  shopping: {
+    label: '购物清单',
+    shortLabel: '购物',
+    accentColor: '#DB2777',
+    stripeClass: 'border-l-pink-500',
+    surfaceClass: 'bg-pink-50/55 border-pink-200/70',
+    badgeClass: 'bg-pink-100 text-pink-700',
+    iconClass: 'text-pink-600',
+  },
+  tip: {
+    label: '提醒',
+    shortLabel: '提醒',
+    accentColor: '#D97706',
+    stripeClass: 'border-l-amber-500',
+    surfaceClass: 'bg-amber-50/60 border-amber-200/75',
+    badgeClass: 'bg-amber-100 text-amber-800',
+    iconClass: 'text-amber-600',
+  },
+  transport: {
+    label: '交通',
+    shortLabel: '交通',
+    accentColor: '#2563EB',
+    stripeClass: 'border-l-blue-500',
+    surfaceClass: 'bg-blue-50/55 border-blue-200/70',
+    badgeClass: 'bg-blue-100 text-blue-700',
+    iconClass: 'text-blue-600',
+  },
 };
 
 export const MAP_STYLES: Record<MapStyleId, { label: string; url: string }> = {

@@ -1,9 +1,11 @@
 import {
   BOOKING_STATUS_META,
+  BookingStatus,
   CATEGORY_META,
   CURRENCY_META,
   CurrencyCode,
   DAY_COLORS,
+  NOTE_CARD_KIND_META,
   PlaceCategory,
   PlaceItem,
   TRANSIT_MODE_META,
@@ -17,14 +19,21 @@ import {
   syncDayTransits,
 } from './geo';
 import { getGoogleMapsPlaceUrl } from './externalMaps';
-import { generateId, generateTripUuid, isValidUuid } from '../store/useTripStore';
+import { getPlaceNoteCards, normalizePlaceNoteFields } from './noteCards';
+import {
+  generateId,
+  generateTripUuid,
+  isValidUuid,
+  normalizeTripRecord,
+} from '../store/useTripStore';
 
 export function serializeTripToJson(trip: Trip): string {
+  const normalized = normalizeTripRecord(trip);
   return JSON.stringify(
     {
       schema: 'triparc/v1',
       exportedAt: new Date().toISOString(),
-      trip,
+      trip: normalized,
     },
     null,
     2
@@ -54,12 +63,12 @@ function sanitizePlace(raw: unknown): PlaceItem | null {
   const category = VALID_CATEGORIES.includes(r.category as PlaceCategory)
     ? (r.category as PlaceCategory)
     : 'other';
-  const bookingStatus =
+  const bookingStatus: BookingStatus =
     r.bookingStatus === 'todo' || r.bookingStatus === 'booked'
       ? r.bookingStatus
       : 'none';
 
-  return {
+  return normalizePlaceNoteFields({
     id: typeof r.id === 'string' && r.id ? r.id : generateId('place'),
     name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : '未命名地点',
     localName: typeof r.localName === 'string' ? r.localName : '',
@@ -79,13 +88,14 @@ function sanitizePlace(raw: unknown): PlaceItem | null {
         : 0,
     currency,
     notes: typeof r.notes === 'string' ? r.notes : '',
+    noteCards: r.noteCards,
     externalUrl: typeof r.externalUrl === 'string' ? r.externalUrl : '',
     isPlanB: Boolean(r.isPlanB),
     transitToNext:
       r.transitToNext && typeof r.transitToNext === 'object'
         ? (r.transitToNext as PlaceItem['transitToNext'])
         : undefined,
-  };
+  });
 }
 
 export function parseImportedTripJson(
@@ -277,7 +287,26 @@ export function generateTripMarkdown(trip: Trip): string {
         if (place.openingHoursNote) {
           lines.push(`- **营业时间**：${place.openingHoursNote}`);
         }
-        if (place.notes) {
+        const placeCards = getPlaceNoteCards(place);
+        if (placeCards.length > 0) {
+          if (
+            placeCards.length === 1 &&
+            placeCards[0].kind === 'note' &&
+            !placeCards[0].title.trim()
+          ) {
+            lines.push(`- **备注**：${placeCards[0].body}`);
+          } else {
+            lines.push(`- **备注卡片**（${placeCards.length} 张）：`);
+            placeCards.forEach((card) => {
+              const kindLabel = NOTE_CARD_KIND_META[card.kind].shortLabel;
+              const checkMark =
+                card.kind === 'shopping' ? (card.done ? '[x] ' : '[ ] ') : '';
+              const titlePart = card.title.trim() ? `**${card.title.trim()}**：` : '';
+              const bodyPart = card.body.trim().replace(/\r?\n/g, ' / ');
+              lines.push(`  - ${checkMark}[${kindLabel}] ${titlePart}${bodyPart}`);
+            });
+          }
+        } else if (place.notes) {
           lines.push(`- **备注**：${place.notes}`);
         }
         if (place.externalUrl) {

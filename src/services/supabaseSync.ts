@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  BookingStatus,
   CurrencyCode,
   DAY_COLORS,
   PlaceCategory,
@@ -8,6 +9,7 @@ import {
   createDefaultExchangeRates,
 } from '../types/trip';
 import { syncDayTransits } from '../utils/geo';
+import { normalizePlaceNoteFields } from '../utils/noteCards';
 import {
   generateId,
   generateTripUuid,
@@ -75,16 +77,18 @@ function sanitizeCloudPlace(raw: unknown, fallbackCurrency: CurrencyCode): Place
   const category = VALID_CATEGORIES.includes(r.category as PlaceCategory)
     ? (r.category as PlaceCategory)
     : 'other';
-  const bookingStatus =
+  const bookingStatus: BookingStatus =
     r.bookingStatus === 'todo' || r.bookingStatus === 'booked'
       ? r.bookingStatus
       : 'none';
 
-  return {
-    id:
-      typeof r.id === 'string' && r.id.trim()
-        ? r.id.trim()
-        : generateId('place'),
+  const placeId =
+    typeof r.id === 'string' && r.id.trim()
+      ? r.id.trim()
+      : generateId('place');
+
+  return normalizePlaceNoteFields({
+    id: placeId,
     name:
       typeof r.name === 'string' && r.name.trim()
         ? r.name.trim()
@@ -106,13 +110,14 @@ function sanitizeCloudPlace(raw: unknown, fallbackCurrency: CurrencyCode): Place
         : 0,
     currency,
     notes: typeof r.notes === 'string' ? r.notes : '',
+    noteCards: r.noteCards,
     externalUrl: typeof r.externalUrl === 'string' ? r.externalUrl : '',
     isPlanB: Boolean(r.isPlanB),
     transitToNext:
       r.transitToNext && typeof r.transitToNext === 'object'
         ? (r.transitToNext as PlaceItem['transitToNext'])
         : undefined,
-  };
+  });
 }
 
 /**

@@ -12,6 +12,15 @@ import {
   CalendarClock,
   Layers,
   ArrowUpCircle,
+  ChevronDown,
+  ChevronUp,
+  Landmark,
+  Utensils,
+  BedDouble,
+  ShoppingBag,
+  TrainFront,
+  MapPin,
+  ShoppingCart,
 } from 'lucide-react';
 import { useActiveTrip, useTripStore } from '../store/useTripStore';
 import {
@@ -19,14 +28,30 @@ import {
   CATEGORY_META,
   CURRENCY_META,
   DayPlan,
+  NOTE_CARD_KIND_META,
+  PlaceCategory,
   PlaceItem,
 } from '../types/trip';
 import { convertToBaseCurrency, formatDuration } from '../utils/geo';
+import { getPlaceNoteSummary } from '../utils/noteCards';
 import {
   getAppleMapsPlaceUrl,
   getGoogleMapsPlaceUrl,
   getNaverMapSearchUrl,
 } from '../utils/externalMaps';
+import { NoteCardKindIcon, NoteCardsInlineList } from './NoteCardsSection';
+
+const CATEGORY_ICONS: Record<
+  PlaceCategory,
+  React.FC<{ className?: string }>
+> = {
+  attraction: Landmark,
+  food: Utensils,
+  hotel: BedDouble,
+  shopping: ShoppingBag,
+  transport: TrainFront,
+  other: MapPin,
+};
 
 interface PlaceCardProps {
   place: PlaceItem;
@@ -48,17 +73,20 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   isOverlay = false,
 }) => {
   const trip = useActiveTrip();
+  const sharedPreviewTrip = useTripStore((s) => s.sharedPreviewTrip);
 
   const selectedPlaceId = useTripStore((s) => s.selectedPlaceId);
   const scrollToPlaceRequest = useTripStore((s) => s.scrollToPlaceRequest);
   const selectPlaceFromList = useTripStore((s) => s.selectPlaceFromList);
   const openPlaceDrawer = useTripStore((s) => s.openPlaceDrawer);
+  const updatePlace = useTripStore((s) => s.updatePlace);
   const deletePlace = useTripStore((s) => s.deletePlace);
   const togglePlanB = useTripStore((s) => s.togglePlanB);
   const moveWishlistToDay = useTripStore((s) => s.moveWishlistToDay);
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [flashing, setFlashing] = useState(false);
+  const [notesExpanded, setNotesExpanded] = useState(false);
 
   const {
     attributes,
@@ -103,6 +131,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
 
   const isSelected = selectedPlaceId === place.id;
   const cat = CATEGORY_META[place.category];
+  const CategoryIcon = CATEGORY_ICONS[place.category];
   const booking = BOOKING_STATUS_META[place.bookingStatus];
   const origSymbol = CURRENCY_META[place.currency].symbol;
   const baseSymbol = CURRENCY_META[trip.baseCurrency].symbol;
@@ -111,6 +140,15 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
     place.currency,
     trip.exchangeRates
   );
+  const noteSummary = getPlaceNoteSummary(place);
+
+  const handleToggleShoppingDone = (cardId: string) => {
+    if (sharedPreviewTrip) return;
+    const nextCards = noteSummary.cards.map((c) =>
+      c.id === cardId && c.kind === 'shopping' ? { ...c, done: !c.done } : c
+    );
+    updatePlace(place.id, { noteCards: nextCards });
+  };
 
   return (
     <div
@@ -198,8 +236,9 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                   {place.name}
                 </h4>
                 <span
-                  className={`text-[10px] font-medium px-1.5 py-0.5 rounded shrink-0 ${cat.bgClass} ${cat.textClass}`}
+                  className={`inline-flex items-center gap-0.5 text-[10px] font-medium px-1.5 py-0.5 rounded shrink-0 ${cat.bgClass} ${cat.textClass}`}
                 >
+                  <CategoryIcon className="w-2.5 h-2.5 shrink-0" />
                   {cat.label}
                 </span>
                 {place.isPlanB && variant === 'day' && (
@@ -317,17 +356,87 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             )}
           </div>
 
-          {/* Opening hours / Notes preview (day cards) */}
-          {variant === 'day' && (place.openingHoursNote || place.notes) && (
-            <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-500">
+          {/* Opening hours + Collapsed Note Cards Summary / Expanded Cards (applies to BOTH day & wishlist!) */}
+          {(place.openingHoursNote || noteSummary.totalCards > 0) && (
+            <div className="mt-1.5 space-y-1 text-[11px] text-slate-500">
               {place.openingHoursNote && (
                 <div className="truncate text-slate-500">
                   <span className="text-slate-400">营业：</span>
                   {place.openingHoursNote}
                 </div>
               )}
-              {place.notes && (
-                <div className="line-clamp-1 text-slate-400">{place.notes}</div>
+
+              {noteSummary.totalCards > 0 && noteSummary.firstCard && (
+                <div>
+                  <button
+                    type="button"
+                    data-testid="place-note-summary"
+                    aria-expanded={notesExpanded}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setNotesExpanded((v) => !v);
+                    }}
+                    className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border text-left transition cursor-pointer ${
+                      notesExpanded
+                        ? 'bg-indigo-50/70 border-indigo-200 text-indigo-900'
+                        : 'bg-slate-50/90 hover:bg-slate-100/90 border-slate-200/80 text-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <span
+                        className={`shrink-0 ${
+                          NOTE_CARD_KIND_META[noteSummary.firstCard.kind].iconClass
+                        }`}
+                      >
+                        <NoteCardKindIcon
+                          kind={noteSummary.firstCard.kind}
+                          className="w-3 h-3"
+                        />
+                      </span>
+                      <span className="truncate text-[11px] leading-snug">
+                        {noteSummary.firstCard.title.trim()
+                          ? `${noteSummary.firstCard.title.trim()} · ${noteSummary.firstLine}`
+                          : noteSummary.firstLine}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {noteSummary.shoppingTotal > 0 && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium tabular-nums ${
+                            noteSummary.shoppingDone === noteSummary.shoppingTotal
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-pink-100/80 text-pink-700'
+                          }`}
+                        >
+                          <ShoppingCart className="w-2.5 h-2.5" />
+                          {noteSummary.shoppingDone}/{noteSummary.shoppingTotal}
+                        </span>
+                      )}
+                      <span
+                        data-testid="place-note-count-badge"
+                        className="px-1.5 py-0.2 rounded bg-white border border-slate-200/80 text-[10px] font-semibold text-slate-600 tabular-nums"
+                      >
+                        {noteSummary.totalCards} 张备注
+                      </span>
+                      {notesExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </div>
+                  </button>
+
+                  {notesExpanded && (
+                    <NoteCardsInlineList
+                      cards={noteSummary.cards}
+                      readOnly={Boolean(sharedPreviewTrip)}
+                      onToggleShoppingDone={handleToggleShoppingDone}
+                      onOpenEditor={() => openPlaceDrawer(place.id)}
+                      onCollapse={() => setNotesExpanded(false)}
+                    />
+                  )}
+                </div>
               )}
             </div>
           )}

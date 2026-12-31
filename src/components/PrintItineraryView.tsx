@@ -4,6 +4,7 @@ import {
   BOOKING_STATUS_META,
   CATEGORY_META,
   CURRENCY_META,
+  NOTE_CARD_KIND_META,
   TRANSIT_MODE_META,
 } from '../types/trip';
 import {
@@ -11,6 +12,7 @@ import {
   formatDistance,
   formatDuration,
 } from '../utils/geo';
+import { getPlaceNoteCards } from '../utils/noteCards';
 
 export const PrintItineraryView: React.FC = () => {
   const trip = useActiveTrip();
@@ -138,11 +140,36 @@ export const PrintItineraryView: React.FC = () => {
                               营业备注：{place.openingHoursNote}
                             </div>
                           )}
-                          {place.notes && (
-                            <div className="text-slate-700 mt-0.5">
-                              备注：{place.notes}
-                            </div>
-                          )}
+                          {(() => {
+                            const cards = getPlaceNoteCards(place);
+                            if (cards.length === 0) return null;
+                            return (
+                              <div className="mt-1 space-y-1">
+                                {cards.map((card) => (
+                                  <div
+                                    key={card.id}
+                                    className="pl-2 border-l-2 border-slate-300 text-slate-700"
+                                  >
+                                    <span className="font-semibold text-slate-600">
+                                      [{NOTE_CARD_KIND_META[card.kind].shortLabel}
+                                      {card.kind === 'shopping' && card.done
+                                        ? ' · 已买'
+                                        : ''}
+                                      ]
+                                    </span>{' '}
+                                    {card.title.trim() && (
+                                      <span className="font-bold mr-1">
+                                        {card.title.trim()}
+                                      </span>
+                                    )}
+                                    <span className="whitespace-pre-wrap break-words">
+                                      {card.body}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
 

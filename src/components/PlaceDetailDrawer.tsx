@@ -11,7 +11,6 @@ import {
   CalendarCheck,
   Layers,
   Globe,
-  FileText,
 } from 'lucide-react';
 import { useActiveTrip, useTripStore } from '../store/useTripStore';
 import {
@@ -24,11 +23,13 @@ import {
   PlaceItem,
 } from '../types/trip';
 import { convertToBaseCurrency } from '../utils/geo';
+import { getPlaceNoteCards } from '../utils/noteCards';
 import {
   getAppleMapsPlaceUrl,
   getGoogleMapsPlaceUrl,
   getNaverMapSearchUrl,
 } from '../utils/externalMaps';
+import { NoteCardsEditor } from './NoteCardsSection';
 
 const STAY_PRESETS = [30, 45, 60, 90, 120, 180];
 
@@ -527,22 +528,14 @@ export const PlaceDetailDrawer: React.FC = () => {
             </div>
           </div>
 
-          {/* Notes */}
-          <div>
-            <label className="flex items-center gap-1.5 font-semibold text-slate-700 mb-1">
-              <FileText className="w-3.5 h-3.5 text-slate-400" />
-              详细备注
-            </label>
-            <textarea
-              rows={3}
-              value={place.notes}
-              onChange={(e) =>
-                updatePlace(place!.id, { notes: e.target.value })
-              }
-              placeholder="拍照机位、必点菜品、取票码或交通贴士..."
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 resize-y"
-            />
-          </div>
+          {/* Structured Note Cards Editor (replaces single plain-text notes textarea) */}
+          <NoteCardsEditor
+            cards={getPlaceNoteCards(place)}
+            readOnly={Boolean(sharedPreviewTrip)}
+            onChange={(nextCards) =>
+              updatePlace(place!.id, { noteCards: nextCards })
+            }
+          />
 
           {/* Coordinates */}
           <div>

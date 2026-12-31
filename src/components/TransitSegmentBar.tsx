@@ -21,7 +21,7 @@ import { formatDistance } from '../utils/geo';
 import {
   getAppleMapsDirectionsUrl,
   getGoogleMapsDirectionsUrl,
-  getNaverMapSearchUrl,
+  getNaverMapDirectionsUrl,
 } from '../utils/externalMaps';
 import { fetchGeoapifyRoute } from '../services/searchService';
 
@@ -274,11 +274,12 @@ export const TransitSegmentBar: React.FC<TransitSegmentBarProps> = ({
             Apple
           </a>
           <a
-            href={getNaverMapSearchUrl(to)}
+            href={getNaverMapDirectionsUrl(from, to, transit.mode)}
             target="_blank"
             rel="noopener noreferrer"
+            data-testid={`naver-route-link-${from.id}`}
             className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200/80 text-[10px] font-medium text-slate-600 transition"
-            title="在 Naver Map 搜索终点"
+            title="在 Naver Map 打开本段路线规划"
           >
             Naver
           </a>

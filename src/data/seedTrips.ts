@@ -1,5 +1,6 @@
 import { Trip, DAY_COLORS, createDefaultExchangeRates } from '../types/trip';
 import { syncDayTransits } from '../utils/geo';
+import { normalizePlaceNoteFields } from '../utils/noteCards';
 
 export const DEMO_TOKYO_TRIP_UUID = '11111111-1111-4111-8111-111111111111';
 
@@ -251,5 +252,14 @@ export function createSeedTrips(): Trip[] {
     ],
   };
 
-  return [tokyoTrip];
+  const hydrated: Trip = {
+    ...tokyoTrip,
+    days: tokyoTrip.days.map((d) => ({
+      ...d,
+      items: d.items.map((p) => normalizePlaceNoteFields(p)),
+    })),
+    wishlist: tokyoTrip.wishlist.map((p) => normalizePlaceNoteFields(p)),
+  };
+
+  return [hydrated];
 }

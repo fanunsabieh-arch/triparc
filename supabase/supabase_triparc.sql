@@ -192,6 +192,16 @@ declare
   v_result jsonb := '[]'::jsonb;
   v_item jsonb;
   v_place_id text;
+  v_raw_notes text;
+  v_cards jsonb;
+  v_card jsonb;
+  v_card_id text;
+  v_card_title text;
+  v_card_body text;
+  v_card_kind text;
+  v_card_done boolean;
+  v_notes_parts text[];
+  v_final_notes text;
 begin
   if p_items is null or jsonb_typeof(p_items) <> 'array' then
     return '[]'::jsonb;
@@ -207,6 +217,70 @@ begin
     v_place_id := nullif(btrim(coalesce(v_item->>'id', '')), '');
     if v_place_id is null then
       v_place_id := 'place-' || left(replace(gen_random_uuid()::text, '-', ''), 8);
+    end if;
+
+    v_cards := '[]'::jsonb;
+    v_notes_parts := array[]::text[];
+
+    if (v_item ? 'noteCards') and jsonb_typeof(v_item->'noteCards') = 'array' then
+      for v_card in
+        select value from jsonb_array_elements(v_item->'noteCards')
+      loop
+        if v_card is null or jsonb_typeof(v_card) <> 'object' then
+          continue;
+        end if;
+
+        v_card_id := nullif(btrim(coalesce(v_card->>'id', '')), '');
+        if v_card_id is null then
+          v_card_id := 'nc-' || left(replace(gen_random_uuid()::text, '-', ''), 8);
+        end if;
+
+        v_card_title := coalesce(v_card->>'title', '');
+        v_card_body := coalesce(v_card->>'body', '');
+        v_card_kind := case
+          when (v_card->>'kind') in ('note', 'shopping', 'tip', 'transport')
+          then v_card->>'kind'
+          else 'note'
+        end;
+        v_card_done := case
+          when jsonb_typeof(v_card->'done') = 'boolean' then (v_card->>'done')::boolean
+          else false
+        end;
+
+        v_cards := v_cards || jsonb_build_array(
+          jsonb_build_object(
+            'id', v_card_id,
+            'title', v_card_title,
+            'body', v_card_body,
+            'kind', v_card_kind,
+            'done', v_card_done
+          )
+        );
+
+        if btrim(v_card_body) <> '' then
+          v_notes_parts := array_append(v_notes_parts, v_card_body);
+        elsif btrim(v_card_title) <> '' then
+          v_notes_parts := array_append(v_notes_parts, btrim(v_card_title));
+        end if;
+      end loop;
+
+      v_final_notes := array_to_string(v_notes_parts, E'\n\n');
+    else
+      v_raw_notes := coalesce(v_item->>'notes', '');
+      v_final_notes := v_raw_notes;
+      if btrim(v_raw_notes) <> '' then
+        v_cards := jsonb_build_array(
+          jsonb_build_object(
+            'id', 'nc-mig-' || left(v_place_id, 24),
+            'title', '',
+            'body', v_raw_notes,
+            'kind', 'note',
+            'done', false
+          )
+        );
+      else
+        v_cards := '[]'::jsonb;
+      end if;
     end if;
 
     v_result := v_result || jsonb_build_array(
@@ -250,7 +324,8 @@ begin
           then v_item->>'currency'
           else 'CNY'
         end,
-        'notes', coalesce(v_item->>'notes', ''),
+        'notes', v_final_notes,
+        'noteCards', v_cards,
         'externalUrl', coalesce(v_item->>'externalUrl', ''),
         'isPlanB', case
           when jsonb_typeof(v_item->'isPlanB') = 'boolean' then (v_item->>'isPlanB')::boolean

@@ -83,8 +83,16 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
         setFullShareUrl(fullUrl);
         setLiteShareUrl(liteUrl);
 
-        // QR always prefers v3 Lite URL for fast, low-density mobile camera scanning
-        const targetQrUrl = liteUrl;
+        // QR always prefers v3 Lite URL; if a very large trip with short note summaries
+        // exceeds 1800 chars, auto-generate a compact QR-safe lite link omitting notes so cameras scan cleanly
+        let targetQrUrl = liteUrl;
+        if (targetQrUrl.length > 1800) {
+          const qrSafe = await buildShareUrl(trip, {
+            lite: true,
+            omitNotesInLite: true,
+          });
+          if (!cancelled) targetQrUrl = qrSafe.url;
+        }
         if (targetQrUrl.length <= 2400) {
           const qr = await QRCode.toDataURL(targetQrUrl, {
             width: 260,
@@ -349,7 +357,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
                 </div>
 
                 <p className="text-[11px] text-indigo-700/80 leading-relaxed">
-                  完整包含所有天数、坐标、备注、营业时间、攻略链接、花销与待选池；好友点开即可看交互地图并保存到本地。
+                  完整包含所有天数、坐标、备注卡片（含分类与购物已买状态）、营业时间、攻略链接、花销与待选池；好友点开即可看交互地图并保存到本地。
                 </p>
 
                 <div className="flex items-center gap-2">
@@ -438,7 +446,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ open, onClose }) => {
                     )}
                   </div>
                   <p className="text-[11px] text-slate-500 leading-relaxed">
-                    自动省略冗长备注与待选池，确保手机相机秒扫打开（完整保留全部天数、坐标、顺序、当地原名、预约状态、Plan B、交通与花销）。
+                    自动精简长备注（仅保留短摘要）并省略待选池，确保手机相机秒扫打开（完整保留全部天数、坐标、顺序、当地原名、预约状态、Plan B、交通与花销）。
                   </p>
                   <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
                     {qrDataUrl && (
