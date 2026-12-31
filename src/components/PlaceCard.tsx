@@ -14,6 +14,7 @@ import {
   ArrowUpCircle,
   ChevronRight,
   ChevronDown,
+  ChevronUp,
   Landmark,
   Utensils,
   BedDouble,
@@ -68,6 +69,7 @@ interface PlaceCardProps {
   isOverlay?: boolean;
   /** Parent nesting metadata */
   nestedChildrenCount?: number;
+  nestedChildrenNames?: string[];
   childrenTotalStayMinutes?: number;
   childrenExpanded?: boolean;
   onToggleChildren?: () => void;
@@ -89,6 +91,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   quickAddDay,
   isOverlay = false,
   nestedChildrenCount = 0,
+  nestedChildrenNames = [],
   childrenTotalStayMinutes = 0,
   childrenExpanded = true,
   onToggleChildren,
@@ -169,6 +172,191 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   const noteSummary = getPlaceNoteSummary(place);
   const hasChildren = nestedChildrenCount > 0;
   const combinedStayMinutes = place.stayMinutes + childrenTotalStayMinutes;
+
+  // Compact slim layout specifically for nested sub-place cards (code-indent feel, minimal vertical height)
+  if (isChild && variant === 'day') {
+    const showCompactSubRow =
+      noteSummary.totalCards > 0 ||
+      place.cost > 0 ||
+      place.bookingStatus !== 'none';
+
+    return (
+      <div
+        ref={setCombinedRef}
+        style={style}
+        data-place-card-id={place.id}
+        data-is-child="true"
+        data-seq-label={displaySeq ?? ''}
+        onClick={() => {
+          if (!isOverlay) openPlaceDetail(place.id);
+        }}
+        className={`group relative rounded-lg border transition-all select-none cursor-pointer px-2 py-1.5 ${
+          isOverlay
+            ? 'bg-white border-indigo-400 shadow-2xl ring-2 ring-indigo-500/20'
+            : isDragging
+              ? 'opacity-35 border-indigo-300 bg-indigo-50/40'
+              : isSelected
+                ? 'bg-indigo-50/50 border-indigo-400 ring-1 ring-indigo-500/20 shadow-2xs'
+                : 'bg-slate-50/85 border-slate-200/85 hover:bg-white hover:border-slate-300'
+        } ${flashing ? 'card-highlight-flash' : ''}`}
+      >
+        {/* Slim Primary Row */}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            {...attributes}
+            {...listeners}
+            onClick={(e) => e.stopPropagation()}
+            aria-label="拖拽排序"
+            title="按住拖拽调整子地点顺序"
+            className="p-0.5 -ml-1 rounded text-slate-300 hover:text-slate-600 cursor-grab active:cursor-grabbing touch-none shrink-0"
+          >
+            <GripVertical className="w-3.5 h-3.5" />
+          </button>
+
+          <span
+            data-testid={`place-seq-badge-${place.id}`}
+            className="min-w-[26px] h-[18px] px-1 rounded-full text-[9.5px] font-bold flex items-center justify-center shrink-0 bg-white tabular-nums"
+            style={{
+              border: `1.5px solid ${dayColor}`,
+              color: dayColor,
+            }}
+            title={`子地点 #${displaySeq}`}
+          >
+            {displaySeq}
+          </span>
+
+          <h4 className="text-[12px] font-semibold text-slate-800 leading-tight truncate min-w-0 flex-1">
+            {place.name}
+          </h4>
+
+          <span
+            className={`inline-flex items-center text-[9.5px] font-medium px-1 py-0 rounded shrink-0 ${cat.bgClass} ${cat.textClass}`}
+          >
+            {cat.label}
+          </span>
+
+          <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+            {formatDuration(place.stayMinutes)}
+          </span>
+
+          {/* Compact Child Quick Controls */}
+          <div
+            className="flex items-center gap-0.5 shrink-0 ml-0.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {onMoveChildOffset && (
+              <>
+                <button
+                  type="button"
+                  disabled={!canMoveChildUp}
+                  onClick={() => onMoveChildOffset(-1)}
+                  title="子地点上移"
+                  className="p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 disabled:opacity-25 transition cursor-pointer"
+                >
+                  <ArrowUp className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!canMoveChildDown}
+                  onClick={() => onMoveChildOffset(1)}
+                  title="子地点下移"
+                  className="p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 disabled:opacity-25 transition cursor-pointer"
+                >
+                  <ArrowDown className="w-3 h-3" />
+                </button>
+              </>
+            )}
+
+            {onPromoteFromParent && (
+              <button
+                type="button"
+                data-testid={`promote-child-${place.id}`}
+                onClick={onPromoteFromParent}
+                title="移出为独立地点"
+                className="p-0.5 rounded text-slate-400 hover:text-indigo-700 hover:bg-indigo-50 transition cursor-pointer"
+              >
+                <CornerUpLeft className="w-3 h-3" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid={`delete-place-${place.id}`}
+              onClick={() => deletePlace(place.id)}
+              title="删除子地点"
+              className="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        {/* Optional Single-Line Compact Meta / Note Teaser */}
+        {showCompactSubRow && (
+          <div className="mt-1 pl-[42px] flex items-center gap-1.5 text-[10.5px] text-slate-500 min-w-0">
+            {place.bookingStatus !== 'none' && (
+              <span
+                className={`px-1 py-0 rounded text-[9.5px] font-medium shrink-0 ${booking.badgeClass}`}
+              >
+                {booking.label}
+              </span>
+            )}
+
+            {place.cost > 0 && (
+              <span className="tabular-nums text-slate-600 font-medium shrink-0">
+                {origSymbol}
+                {place.cost.toLocaleString()}
+              </span>
+            )}
+
+            {noteSummary.totalCards > 0 && noteSummary.firstCard && (
+              <div
+                data-testid="place-note-summary"
+                className="flex items-center gap-1 min-w-0 flex-1 text-slate-500"
+              >
+                <span
+                  className={`shrink-0 ${
+                    NOTE_CARD_KIND_META[noteSummary.firstCard.kind].iconClass
+                  }`}
+                >
+                  <NoteCardKindIcon
+                    kind={noteSummary.firstCard.kind}
+                    className="w-2.5 h-2.5"
+                  />
+                </span>
+                <span className="truncate flex-1 min-w-0">
+                  {noteSummary.firstCard.title.trim()
+                    ? `${noteSummary.firstCard.title.trim()} · ${noteSummary.firstLine}`
+                    : noteSummary.firstLine}
+                </span>
+                {noteSummary.shoppingTotal > 0 && (
+                  <span
+                    data-testid="place-shopping-badge"
+                    className={`inline-flex items-center gap-0.5 px-1 rounded text-[9.5px] font-medium tabular-nums shrink-0 ${
+                      noteSummary.shoppingDone === noteSummary.shoppingTotal
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-pink-100/80 text-pink-700'
+                    }`}
+                  >
+                    <ShoppingCart className="w-2.5 h-2.5" />
+                    {noteSummary.shoppingDone}/{noteSummary.shoppingTotal}
+                  </span>
+                )}
+                <span
+                  data-testid="place-note-count-badge"
+                  className="text-[9.5px] text-slate-400 tabular-nums shrink-0"
+                >
+                  {noteSummary.totalCards}张
+                </span>
+                <ChevronRight className="w-3 h-3 text-slate-400 shrink-0" />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -439,18 +627,27 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                   e.stopPropagation();
                   onToggleChildren();
                 }}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-[10.5px] font-semibold transition cursor-pointer"
+                title={
+                  childrenExpanded
+                    ? '点击收起下方子地点卡片'
+                    : '点击展开查看子地点卡片'
+                }
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-semibold transition cursor-pointer ${
+                  childrenExpanded
+                    ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200/80'
+                    : 'bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border-slate-200'
+                }`}
               >
-                <FolderTree className="w-3 h-3" />
+                <FolderTree className="w-3 h-3 shrink-0" />
                 <span>
                   {childrenExpanded
-                    ? `${nestedChildrenCount} 个子地点`
+                    ? `收起子地点 (${nestedChildrenCount})`
                     : `展开 ${nestedChildrenCount} 个子地点`}
                 </span>
                 {childrenExpanded ? (
-                  <ChevronDown className="w-3 h-3" />
+                  <ChevronUp className="w-3 h-3 shrink-0" />
                 ) : (
-                  <ChevronRight className="w-3 h-3" />
+                  <ChevronDown className="w-3 h-3 shrink-0" />
                 )}
               </button>
             )}
@@ -595,6 +792,30 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               </span>
             )}
           </div>
+
+          {/* Collapsed Children Quick Preview Strip */}
+          {hasChildren && !childrenExpanded && onToggleChildren && (
+            <button
+              type="button"
+              data-testid={`collapsed-children-preview-${place.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleChildren();
+              }}
+              className="mt-1.5 w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-slate-50 hover:bg-indigo-50/70 border border-dashed border-slate-200/90 text-[10.5px] text-slate-500 hover:text-indigo-700 transition cursor-pointer text-left"
+            >
+              <span className="truncate">
+                已收起 {nestedChildrenCount} 个子地点
+                {nestedChildrenNames.length > 0
+                  ? `：${nestedChildrenNames.join(' · ')}`
+                  : ''}
+              </span>
+              <span className="inline-flex items-center gap-0.5 font-semibold text-indigo-600 shrink-0">
+                展开
+                <ChevronDown className="w-3 h-3" />
+              </span>
+            </button>
+          )}
         </div>
       </div>
     </div>

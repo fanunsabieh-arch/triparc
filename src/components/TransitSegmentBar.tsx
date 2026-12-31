@@ -107,6 +107,71 @@ export const TransitSegmentBar: React.FC<TransitSegmentBarProps> = ({
     }
   };
 
+  // Ultra-slim inline connector between nested sibling sub-places so child groups stay compact vertically
+  if (indented && !isMultiLeg) {
+    return (
+      <div
+        data-testid={`transit-segment-bar-${from.id}`}
+        className="relative pl-4 py-0.5 flex items-center justify-between gap-2 text-[10px] text-slate-400"
+      >
+        <div
+          className="absolute left-[8px] top-0 bottom-0 w-0.5 rounded-full opacity-35"
+          style={{ backgroundColor: dayColor }}
+        />
+
+        <div className="flex items-center gap-1.5 min-w-0">
+          <TransitModeIcon mode={transit.mode} className="w-2.5 h-2.5 shrink-0" />
+          <span>{TRANSIT_MODE_META[transit.mode].shortLabel}</span>
+          <span>·</span>
+          <span className="tabular-nums">
+            约 {formatDistance(transit.distanceMeters)}
+          </span>
+          <span>·</span>
+          <button
+            type="button"
+            disabled={isReadOnly}
+            onClick={() => setLegsModalOpen(true)}
+            title="点击修改此段交通"
+            className="font-medium text-slate-500 hover:text-indigo-600 tabular-nums cursor-pointer disabled:cursor-default"
+          >
+            {formatDuration(transit.durationMinutes)}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <a
+            href={getGoogleMapsDirectionsUrl(from, to, transit.mode)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hover:text-blue-600 transition"
+          >
+            Google
+          </a>
+          <a
+            href={getNaverMapDirectionsUrl(from, to, transit.mode)}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid={`naver-route-link-${from.id}`}
+            className="hover:text-emerald-600 transition"
+          >
+            Naver
+          </a>
+        </div>
+
+        {legsModalOpen && (
+          <TransitLegsModal
+            open={legsModalOpen}
+            onClose={() => setLegsModalOpen(false)}
+            dayId={dayId}
+            from={from}
+            to={to}
+            initialLegs={legs}
+          />
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       className={`relative ${indented ? 'pl-4 py-0.5' : 'pl-6 py-1'} flex items-center gap-2`}

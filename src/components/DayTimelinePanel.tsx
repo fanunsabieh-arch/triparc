@@ -15,6 +15,9 @@ import {
   Loader2,
   Calendar,
   RotateCcw,
+  ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
 } from 'lucide-react';
 import { useActiveTrip, useTripStore } from '../store/useTripStore';
 import { CURRENCY_META, DayPlan, PlaceItem } from '../types/trip';
@@ -111,7 +114,14 @@ const DaySection: React.FC<DaySectionProps> = ({
   const [batchRouting, setBatchRouting] = useState(false);
   const [collapsedParents, setCollapsedParents] = useState<
     Record<string, boolean>
-  >({});
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem('triparc-collapsed-parents');
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
 
   const { setNodeRef, isOver } = useDroppable({
     id: day.id,
@@ -178,11 +188,47 @@ const DaySection: React.FC<DaySectionProps> = ({
     return ids;
   }, [topLevelItemsInOrder, hierarchy, collapsedParents]);
 
+  const persistCollapsedMap = (next: Record<string, boolean>) => {
+    try {
+      window.localStorage.setItem(
+        'triparc-collapsed-parents',
+        JSON.stringify(next)
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
   const toggleParentCollapse = (parentId: string) => {
-    setCollapsedParents((prev) => ({
-      ...prev,
-      [parentId]: !prev[parentId],
-    }));
+    setCollapsedParents((prev) => {
+      const next = { ...prev, [parentId]: !prev[parentId] };
+      persistCollapsedMap(next);
+      return next;
+    });
+  };
+
+  const parentIdsWithKids = useMemo(
+    () =>
+      Array.from(hierarchy.childrenByParent.entries())
+        .filter(([, kids]) => kids.length > 0)
+        .map(([pid]) => pid),
+    [hierarchy]
+  );
+
+  const allParentsCollapsed =
+    parentIdsWithKids.length > 0 &&
+    parentIdsWithKids.every((pid) => Boolean(collapsedParents[pid]));
+
+  const toggleAllDayChildren = () => {
+    setCollapsedParents((prev) => {
+      const next = { ...prev };
+      const targetCollapsed = !allParentsCollapsed;
+      for (const pid of parentIdsWithKids) {
+        next[pid] = targetCollapsed;
+      }
+      persistCollapsedMap(next);
+      return next;
+    });
   };
 
   const handleBatchRealRoutes = async () => {
@@ -315,6 +361,32 @@ const DaySection: React.FC<DaySectionProps> = ({
 
           {/* Day Header Tools */}
           <div className="flex items-center gap-1 shrink-0">
+            {parentIdsWithKids.length > 0 && (
+              <button
+                type="button"
+                data-testid={`day-toggle-all-children-${day.id}`}
+                onClick={toggleAllDayChildren}
+                title={
+                  allParentsCollapsed
+                    ? '展开当天所有子地点卡片'
+                    : '一键收起当天所有子地点卡片'
+                }
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg text-[11px] font-medium bg-white hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 border border-slate-200 transition cursor-pointer shadow-2xs"
+              >
+                {allParentsCollapsed ? (
+                  <>
+                    <ChevronsUpDown className="w-3 h-3 text-indigo-500" />
+                    <span>展开子卡</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronsDownUp className="w-3 h-3 text-indigo-500" />
+                    <span>收起子卡</span>
+                  </>
+                )}
+              </button>
+            )}
+
             {canUndoThisDay && (
               <button
                 type="button"
@@ -451,6 +523,7 @@ const DaySection: React.FC<DaySectionProps> = ({
                     dayColor={day.color}
                     seqLabel={seqLabel}
                     nestedChildrenCount={kids.length}
+                    nestedChildrenNames={kids.map((k) => k.name)}
                     childrenTotalStayMinutes={kidsTotalStay}
                     childrenExpanded={isExpanded}
                     onToggleChildren={
@@ -460,11 +533,11 @@ const DaySection: React.FC<DaySectionProps> = ({
                     }
                   />
 
-                  {/* Indented Nested Sub-Places Block (code-block style indentation!) */}
+                  {/* Indented Nested Sub-Places Block (slim code-indent style!) */}
                   {kids.length > 0 && isExpanded && (
                     <div
                       data-testid={`nested-children-${place.id}`}
-                      className="ml-4 sm:ml-6 pl-2.5 sm:pl-3 py-1 space-y-1 border-l-2 rounded-bl-lg"
+                      className="ml-4 sm:ml-6 pl-2.5 sm:pl-3 py-0.5 space-y-1 border-l-2 rounded-bl-lg"
                       style={{ borderColor: `${day.color}60` }}
                     >
                       {kids.map((child, cIdx) => {
@@ -510,6 +583,17 @@ const DaySection: React.FC<DaySectionProps> = ({
                           </React.Fragment>
                         );
                       })}
+
+                      {kids.length >= 2 && (
+                        <button
+                          type="button"
+                          onClick={() => toggleParentCollapse(place.id)}
+                          className="w-full py-0.5 text-[10px] text-slate-400 hover:text-indigo-600 flex items-center justify-center gap-0.5 rounded hover:bg-indigo-50/50 transition cursor-pointer"
+                        >
+                          <ChevronUp className="w-3 h-3" />
+                          收起 {kids.length} 个子地点
+                        </button>
+                      )}
                     </div>
                   )}
 
