@@ -8,11 +8,13 @@ import {
   TRANSIT_MODE_META,
 } from '../types/trip';
 import {
+  buildDayHierarchy,
   convertToBaseCurrency,
   formatDistance,
   formatDuration,
 } from '../utils/geo';
 import { getPlaceNoteCards } from '../utils/noteCards';
+import { getTransitLegs } from '../utils/transitLegs';
 
 export const PrintItineraryView: React.FC = () => {
   const trip = useActiveTrip();
@@ -60,15 +62,16 @@ export const PrintItineraryView: React.FC = () => {
       {/* Days */}
       <div className="space-y-6">
         {trip.days.map((day) => {
+          const hierarchy = buildDayHierarchy(day.items);
           const mainItems = day.items.filter((i) => !i.isPlanB);
-          const planBItems = day.items.filter((i) => i.isPlanB);
+          const planBItems = hierarchy.planBItems;
           const stayTotal = mainItems.reduce(
             (s, p) => s + (p.stayMinutes || 0),
             0
           );
           const transitTotal = mainItems.reduce(
-            (s, p, idx) =>
-              idx < mainItems.length - 1
+            (s, p) =>
+              hierarchy.nextTargetById.has(p.id)
                 ? s + (p.transitToNext?.durationMinutes ?? 0)
                 : s,
             0
@@ -103,14 +106,38 @@ export const PrintItineraryView: React.FC = () => {
                 <p className="text-xs text-slate-400 italic">暂无安排</p>
               ) : (
                 <div className="space-y-2">
-                  {mainItems.map((place, idx) => (
-                    <div key={place.id}>
+                  {mainItems.map((place) => {
+                    const seqLabel = hierarchy.seqLabelById.get(place.id) || '';
+                    const isChild = hierarchy.parentById.has(place.id);
+                    const nextInfo = hierarchy.nextTargetById.get(place.id);
+                    const legs =
+                      nextInfo && place.transitToNext
+                        ? getTransitLegs(
+                            place.transitToNext,
+                            place,
+                            nextInfo.target
+                          )
+                        : [];
+
+                    return (
+                    <div key={place.id} className={isChild ? 'ml-6' : ''}>
                       <div className="border border-slate-200 rounded-lg p-2.5 flex items-start gap-3">
                         <div
-                          className="w-6 h-6 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5"
-                          style={{ backgroundColor: day.color }}
+                          className={`h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 mt-0.5 ${
+                            isChild
+                              ? 'min-w-[32px] px-1.5 bg-white'
+                              : 'w-6 text-white'
+                          }`}
+                          style={
+                            isChild
+                              ? {
+                                  border: `1.5px solid ${day.color}`,
+                                  color: day.color,
+                                }
+                              : { backgroundColor: day.color }
+                          }
                         >
-                          {idx + 1}
+                          {seqLabel}
                         </div>
                         <div className="flex-1 min-w-0 text-xs">
                           <div className="flex items-center justify-between gap-2">
@@ -193,15 +220,43 @@ export const PrintItineraryView: React.FC = () => {
                         </div>
                       </div>
 
-                      {idx < mainItems.length - 1 && place.transitToNext && (
+                      {nextInfo && place.transitToNext && (
                         <div className="pl-9 py-1 text-[11px] text-slate-500">
-                          ↓ {TRANSIT_MODE_META[place.transitToNext.mode].label}{' '}
-                          · 约 {formatDistance(place.transitToNext.distanceMeters)}{' '}
-                          · {place.transitToNext.durationMinutes} 分钟
+                          {legs.length > 1 ? (
+                            <div className="space-y-0.5">
+                              <div className="font-semibold text-slate-600">
+                                ↓ 联程交通（{legs.length}段 · 共{' '}
+                                {formatDuration(
+                                  place.transitToNext.durationMinutes
+                                )}
+                                ）
+                              </div>
+                              {legs.map((leg, lIdx) => (
+                                <div key={leg.id} className="pl-3">
+                                  {lIdx + 1}.{' '}
+                                  {TRANSIT_MODE_META[leg.mode].shortLabel}：
+                                  {leg.fromName} → {leg.toName}（
+                                  {formatDuration(leg.durationMinutes)}
+                                  {leg.note ? ` · ${leg.note}` : ''}）
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <>
+                              ↓{' '}
+                              {TRANSIT_MODE_META[place.transitToNext.mode].label}{' '}
+                              · 约{' '}
+                              {formatDistance(
+                                place.transitToNext.distanceMeters
+                              )}{' '}
+                              · {place.transitToNext.durationMinutes} 分钟
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               )}
 

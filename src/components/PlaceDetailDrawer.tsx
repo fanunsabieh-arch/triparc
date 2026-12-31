@@ -11,6 +11,7 @@ import {
   CalendarCheck,
   Layers,
   Globe,
+  FolderTree,
 } from 'lucide-react';
 import { useActiveTrip, useTripStore } from '../store/useTripStore';
 import {
@@ -19,10 +20,11 @@ import {
   CATEGORY_META,
   CURRENCY_META,
   CurrencyCode,
+  DayPlan,
   PlaceCategory,
   PlaceItem,
 } from '../types/trip';
-import { convertToBaseCurrency } from '../utils/geo';
+import { buildDayHierarchy, convertToBaseCurrency } from '../utils/geo';
 import { getPlaceNoteCards } from '../utils/noteCards';
 import {
   getAppleMapsPlaceUrl,
@@ -42,6 +44,7 @@ export const PlaceDetailDrawer: React.FC = () => {
   const updatePlace = useTripStore((s) => s.updatePlace);
   const deletePlace = useTripStore((s) => s.deletePlace);
   const togglePlanB = useTripStore((s) => s.togglePlanB);
+  const setPlaceParent = useTripStore((s) => s.setPlaceParent);
   const movePlaceBetweenContainers = useTripStore(
     (s) => s.movePlaceBetweenContainers
   );
@@ -51,6 +54,7 @@ export const PlaceDetailDrawer: React.FC = () => {
 
   // Locate place & whether it lives in a day or wishlist
   let place: PlaceItem | undefined;
+  let ownerDay: DayPlan | null = null;
   let currentContainerId = 'wishlist';
   let inDayLabel: string | null = null;
   let dayColor = '#4F46E5';
@@ -62,6 +66,7 @@ export const PlaceDetailDrawer: React.FC = () => {
         const found = d.items.find((p) => p.id === editingPlaceId);
         if (found) {
           place = found;
+          ownerDay = d;
           currentContainerId = d.id;
           inDayLabel = `Day ${d.dayIndex} · ${d.title}`;
           dayColor = d.color;
@@ -307,6 +312,56 @@ export const PlaceDetailDrawer: React.FC = () => {
               </div>
             </div>
           )}
+
+          {/* Nested Parent Assignment (when inside a Day and not Plan B) */}
+          {!sharedPreviewTrip && ownerDay && !place.isPlanB && (() => {
+            const hierarchy = buildDayHierarchy(ownerDay.items);
+            const ownChildren = hierarchy.childrenByParent.get(place.id) ?? [];
+            const eligibleParents = hierarchy.topLevelMain.filter(
+              (p) => p.id !== place!.id
+            );
+            if (ownChildren.length === 0 && eligibleParents.length === 0) {
+              return null;
+            }
+            return (
+              <div className="p-3 rounded-xl border border-indigo-200/70 bg-indigo-50/40 space-y-1.5">
+                <label className="flex items-center gap-1.5 font-semibold text-slate-800">
+                  <FolderTree className="w-3.5 h-3.5 text-indigo-600" />
+                  嵌套归属（所属父地点）
+                </label>
+                {ownChildren.length > 0 ? (
+                  <p className="text-[11px] text-slate-500">
+                    当前地点下已有 {ownChildren.length} 个子地点，如需设为其他地点的子地点请先移出子地点。
+                  </p>
+                ) : (
+                  <>
+                    <select
+                      data-testid="drawer-parent-select"
+                      value={place.parentId ?? ''}
+                      onChange={(e) =>
+                        setPlaceParent(
+                          ownerDay!.id,
+                          place!.id,
+                          e.target.value ? e.target.value : null
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="">独立地点（顶级主行程）</option>
+                      {eligibleParents.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          挂在「{p.name}」下作为子地点
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[10.5px] text-slate-500">
+                      设为子地点后将缩进显示在父地点下方（编号如 3-1、3-2），删除父地点时会自动提升保留。
+                    </p>
+                  </>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Category */}
           <div>

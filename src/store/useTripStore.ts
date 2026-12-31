@@ -6,6 +6,7 @@ import {
   PlaceItem,
   CurrencyCode,
   TransitMode,
+  TransitLeg,
   MapStyleId,
   LayoutMode,
   RouteGeoJson,
@@ -15,11 +16,17 @@ import {
 import { createSeedTrips, DEMO_TOKYO_TRIP_UUID } from '../data/seedTrips';
 import {
   syncDayTransits,
+  buildDayHierarchy,
   haversineDistanceMeters,
   estimateDurationMinutes,
   optimizeDayOrderNearestNeighbor,
   formatDistance,
 } from '../utils/geo';
+import {
+  normalizeTransitInfo,
+  pickPrimaryModeFromLegs,
+  sanitizeTransitLegs,
+} from '../utils/transitLegs';
 import {
   normalizePlaceNoteFields,
   sanitizeNoteCardsArray,
@@ -70,7 +77,7 @@ export function normalizeTripRecord(trip: Trip): Trip {
   }
 
   const normalizedDays: DayPlan[] = (trip.days || []).map((day, dIdx) => {
-    const items = (day.items || []).map((p) => {
+    const rawItems = (day.items || []).map((p) => {
       const id = p.id && p.id.trim() ? p.id.trim() : generateId('place');
       return normalizePlaceNoteFields({
         ...p,
@@ -82,14 +89,15 @@ export function normalizeTripRecord(trip: Trip): Trip {
       id: day.id && day.id.trim() ? day.id.trim() : generateId('day'),
       dayIndex: dIdx + 1,
       color: day.color || DAY_COLORS[dIdx % DAY_COLORS.length],
-      items,
+      items: syncDayTransits(rawItems),
     };
   });
 
   const normalizedWishlist: PlaceItem[] = (trip.wishlist || []).map((p) => {
     const id = p.id && p.id.trim() ? p.id.trim() : generateId('place');
+    const { parentId: _p, transitToNext: _t, ...rest } = p;
     return normalizePlaceNoteFields({
-      ...p,
+      ...rest,
       id,
       isPlanB: false,
     });
@@ -165,6 +173,19 @@ export interface ToastNotice {
   text: string;
   type: 'info' | 'success' | 'warning' | 'error';
   nonce: number;
+  durationMs?: number;
+  action?: {
+    label: string;
+    kind: 'undo-optimize';
+  };
+}
+
+export interface RouteOptimizeUndoSnapshot {
+  tripId: string;
+  dayId: string;
+  dayIndex: number;
+  previousItems: PlaceItem[];
+  createdAt: number;
 }
 
 export type CloudSyncStatus =
@@ -216,6 +237,7 @@ interface TripStoreState {
   flyToRequest: { lat: number; lng: number; zoom?: number; nonce: number } | null;
   fitBoundsNonce: number;
   scrollToPlaceRequest: { placeId: string; nonce: number } | null;
+  lastRouteOptimizeUndo: RouteOptimizeUndoSnapshot | null;
   toast: ToastNotice | null;
 
   // Helpers
@@ -282,6 +304,7 @@ interface TripStoreState {
   updateDayTitle: (dayId: string, title: string) => void;
   deleteDay: (dayId: string) => void;
   optimizeDayRoute: (dayId: string) => void;
+  undoLastRouteOptimize: () => void;
 
   // Place & DnD actions
   addPlace: (
@@ -292,6 +315,16 @@ interface TripStoreState {
   updatePlace: (placeId: string, patch: Partial<PlaceItem>) => void;
   deletePlace: (placeId: string) => void;
   togglePlanB: (placeId: string) => void;
+  setPlaceParent: (
+    dayId: string,
+    placeId: string,
+    parentId: string | null
+  ) => void;
+  reorderChildPlace: (
+    dayId: string,
+    childId: string,
+    delta: -1 | 1
+  ) => void;
   moveWishlistToDay: (placeId: string, dayId: string) => void;
   movePlaceBetweenContainers: (
     placeId: string,
@@ -306,6 +339,11 @@ interface TripStoreState {
     dayId: string,
     placeId: string,
     durationMinutes: number
+  ) => void;
+  updateTransitLegs: (
+    dayId: string,
+    placeId: string,
+    legs: TransitLeg[]
   ) => void;
   resetTransitManualOverride: (dayId: string, placeId: string) => void;
   cacheGeoapifyRoute: (
@@ -360,7 +398,10 @@ function addUniqueId(list: string[], id: string): string[] {
 function mutateActiveTripInState(
   state: TripStoreState,
   updater: (trip: Trip) => Trip
-): Pick<TripStoreState, 'trips' | 'dirtyTripIds' | 'localMutationNonce'> {
+): Pick<
+  TripStoreState,
+  'trips' | 'dirtyTripIds' | 'localMutationNonce' | 'lastRouteOptimizeUndo'
+> {
   const now = Date.now();
   const targetId = state.activeTripId;
   const nextTrips = state.trips.map((t) => {
@@ -375,6 +416,7 @@ function mutateActiveTripInState(
     trips: nextTrips,
     dirtyTripIds: addUniqueId(state.dirtyTripIds, targetId),
     localMutationNonce: state.localMutationNonce + 1,
+    lastRouteOptimizeUndo: null,
   };
 }
 
@@ -422,6 +464,7 @@ export const useTripStore = create<TripStoreState>()(
       flyToRequest: null,
       fitBoundsNonce: 1,
       scrollToPlaceRequest: null,
+      lastRouteOptimizeUndo: null,
       toast: null,
 
       getActiveTrip: () => {
@@ -686,6 +729,7 @@ export const useTripStore = create<TripStoreState>()(
             editingPlaceId: null,
             isPickingOnMap: false,
             pendingMapPick: null,
+            lastRouteOptimizeUndo: null,
             fitBoundsNonce: state.fitBoundsNonce + 1,
             cloudPullRequestNonce: state.cloudPullRequestNonce + 1,
           };
@@ -1023,7 +1067,7 @@ export const useTripStore = create<TripStoreState>()(
           if (!targetDay) return state;
 
           const salvaged = targetDay.items.map((item) => {
-            const { transitToNext: _t, ...rest } = item;
+            const { transitToNext: _t, parentId: _p, ...rest } = item;
             return { ...rest, isPlanB: false };
           });
 
@@ -1062,20 +1106,32 @@ export const useTripStore = create<TripStoreState>()(
           const day = trip.days.find((d) => d.id === dayId);
           if (!day) return state;
 
-          const mainCount = day.items.filter((i) => !i.isPlanB).length;
-          if (mainCount <= 2) {
+          const hierarchy = buildDayHierarchy(day.items);
+          if (hierarchy.topLevelMain.length <= 2) {
             return {
               toast: {
-                text: '至少需要 3 个主行程地点才需要顺路排序',
+                text: '至少需要 3 个顶级主行程地点才需要顺路排序',
                 type: 'info',
                 nonce: Date.now(),
               },
             };
           }
 
-          const { sortedItems, savedMeters } = optimizeDayOrderNearestNeighbor(
-            day.items
+          const previousItems: PlaceItem[] = JSON.parse(
+            JSON.stringify(day.items)
           );
+          const { sortedItems, savedMeters, changed } =
+            optimizeDayOrderNearestNeighbor(day.items);
+
+          if (!changed) {
+            return {
+              toast: {
+                text: `Day ${day.dayIndex} 当前顺序已是最近邻最优路线`,
+                type: 'info',
+                nonce: Date.now(),
+              },
+            };
+          }
 
           return {
             ...mutateActiveTripInState(state, (t) => ({
@@ -1084,12 +1140,49 @@ export const useTripStore = create<TripStoreState>()(
                 d.id === dayId ? { ...d, items: sortedItems } : d
               ),
             })),
+            lastRouteOptimizeUndo: {
+              tripId: trip.id,
+              dayId,
+              dayIndex: day.dayIndex,
+              previousItems,
+              createdAt: Date.now(),
+            },
             toast: {
               text:
                 savedMeters > 30
                   ? `Day ${day.dayIndex} 已按顺路重排，直线距离减少约 ${formatDistance(savedMeters)}`
-                  : `Day ${day.dayIndex} 当前顺序已是最近邻最优路线`,
+                  : `Day ${day.dayIndex} 已按顺路重排`,
               type: 'success',
+              nonce: Date.now(),
+              durationMs: 12000,
+              action: {
+                label: '撤销',
+                kind: 'undo-optimize',
+              },
+            },
+          };
+        }),
+
+      undoLastRouteOptimize: () =>
+        set((state) => {
+          const snapshot = state.lastRouteOptimizeUndo;
+          if (!snapshot || snapshot.tripId !== state.activeTripId) {
+            return state;
+          }
+          const restoredItems: PlaceItem[] = JSON.parse(
+            JSON.stringify(snapshot.previousItems)
+          );
+          return {
+            ...mutateActiveTripInState(state, (t) => ({
+              ...t,
+              days: t.days.map((d) =>
+                d.id === snapshot.dayId ? { ...d, items: restoredItems } : d
+              ),
+            })),
+            lastRouteOptimizeUndo: null,
+            toast: {
+              text: `已撤销 Day ${snapshot.dayIndex} 顺路排序，恢复原顺序与各段交通数据`,
+              type: 'info',
               nonce: Date.now(),
             },
           };
@@ -1218,28 +1311,59 @@ export const useTripStore = create<TripStoreState>()(
         }),
 
       deletePlace: (placeId) =>
-        set((state) => ({
-          ...mutateActiveTripInState(state, (trip) => ({
+        set((state) => {
+          let deletedName = '';
+          let promotedCount = 0;
+
+          const mutated = mutateActiveTripInState(state, (trip) => ({
             ...trip,
-            wishlist: trip.wishlist.filter((p) => p.id !== placeId),
+            wishlist: trip.wishlist.filter((p) => {
+              if (p.id === placeId) {
+                deletedName = p.name;
+                return false;
+              }
+              return true;
+            }),
             days: trip.days.map((day) => {
-              if (!day.items.some((p) => p.id === placeId)) return day;
+              const target = day.items.find((p) => p.id === placeId);
+              if (!target) return day;
+              deletedName = target.name;
+              const remaining: PlaceItem[] = [];
+              for (const p of day.items) {
+                if (p.id === placeId) continue;
+                if (p.parentId === placeId) {
+                  promotedCount += 1;
+                  const { parentId: _p, transitToNext: _t, ...rest } = p;
+                  remaining.push(rest);
+                } else {
+                  remaining.push(p);
+                }
+              }
               return {
                 ...day,
-                items: syncDayTransits(
-                  day.items.filter((p) => p.id !== placeId)
-                ),
+                items: syncDayTransits(remaining),
               };
             }),
-          })),
-          selectedPlaceId:
-            state.selectedPlaceId === placeId ? null : state.selectedPlaceId,
-          viewingPlaceId:
-            state.viewingPlaceId === placeId ? null : state.viewingPlaceId,
-          editingPlaceId:
-            state.editingPlaceId === placeId ? null : state.editingPlaceId,
-          toast: { text: '已移除该地点', type: 'info', nonce: Date.now() },
-        })),
+          }));
+
+          return {
+            ...mutated,
+            selectedPlaceId:
+              state.selectedPlaceId === placeId ? null : state.selectedPlaceId,
+            viewingPlaceId:
+              state.viewingPlaceId === placeId ? null : state.viewingPlaceId,
+            editingPlaceId:
+              state.editingPlaceId === placeId ? null : state.editingPlaceId,
+            toast: {
+              text:
+                promotedCount > 0
+                  ? `已删除「${deletedName}」，其下 ${promotedCount} 个子地点已自动转为独立地点`
+                  : '已移除该地点',
+              type: 'info',
+              nonce: Date.now(),
+            },
+          };
+        }),
 
       togglePlanB: (placeId) =>
         set((state) => {
@@ -1250,11 +1374,24 @@ export const useTripStore = create<TripStoreState>()(
             ...trip,
             days: trip.days.map((day) => {
               if (!day.items.some((p) => p.id === placeId)) return day;
+              const target = day.items.find((p) => p.id === placeId);
+              if (!target) return day;
+              toggledName = target.name;
+              nextIsPlanB = !target.isPlanB;
+
               const updated = day.items.map((p) => {
-                if (p.id !== placeId) return p;
-                toggledName = p.name;
-                nextIsPlanB = !p.isPlanB;
-                return { ...p, isPlanB: nextIsPlanB };
+                if (p.id === placeId) {
+                  if (nextIsPlanB) {
+                    const { parentId: _parent, ...rest } = p;
+                    return { ...rest, isPlanB: true };
+                  }
+                  return { ...p, isPlanB: false };
+                }
+                if (nextIsPlanB && p.parentId === placeId) {
+                  const { parentId: _parent, transitToNext: _t, ...rest } = p;
+                  return rest;
+                }
+                return p;
               });
               return { ...day, items: syncDayTransits(updated) };
             }),
@@ -1274,6 +1411,114 @@ export const useTripStore = create<TripStoreState>()(
           };
         }),
 
+      setPlaceParent: (dayId, placeId, parentId) =>
+        set((state) => {
+          let toastMsg = '';
+          let toastType: ToastNotice['type'] = 'success';
+
+          const mutated = mutateActiveTripInState(state, (trip) => ({
+            ...trip,
+            days: trip.days.map((day) => {
+              if (day.id !== dayId) return day;
+              const item = day.items.find((p) => p.id === placeId);
+              if (!item) return day;
+
+              if (parentId === null) {
+                if (!item.parentId) return day;
+                const oldParentId = item.parentId;
+                const { parentId: _p, transitToNext: _t, ...promoted } = item;
+                const withoutItem = day.items.filter((p) => p.id !== placeId);
+                // Place promoted item cleanly right after its former parent's remaining children block
+                let insertIdx = withoutItem.length;
+                const parentIdx = withoutItem.findIndex(
+                  (p) => p.id === oldParentId
+                );
+                if (parentIdx >= 0) {
+                  insertIdx = parentIdx + 1;
+                  while (
+                    insertIdx < withoutItem.length &&
+                    withoutItem[insertIdx].parentId === oldParentId
+                  ) {
+                    insertIdx += 1;
+                  }
+                }
+                withoutItem.splice(insertIdx, 0, promoted);
+                toastMsg = `已将「${item.name}」移出为独立地点`;
+                toastType = 'info';
+                return { ...day, items: syncDayTransits(withoutItem) };
+              }
+
+              // Validate nesting target (1-level only, non-Plan B, not self, item has no own children)
+              if (parentId === placeId) return day;
+              const hasOwnChildren = day.items.some(
+                (p) => p.parentId === placeId
+              );
+              if (hasOwnChildren) {
+                toastMsg = `「${item.name}」下已有子地点，无法再嵌套到其他地点下`;
+                toastType = 'warning';
+                return day;
+              }
+              const targetParent = day.items.find(
+                (p) => p.id === parentId && !p.isPlanB && !p.parentId
+              );
+              if (!targetParent) return day;
+
+              const updated = day.items.map((p) => {
+                if (p.id !== placeId) return p;
+                const { transitToNext: _t, ...rest } = p;
+                return { ...rest, parentId, isPlanB: false };
+              });
+              toastMsg = `已将「${item.name}」设为「${targetParent.name}」的子地点`;
+              toastType = 'success';
+              return { ...day, items: syncDayTransits(updated) };
+            }),
+          }));
+
+          return {
+            ...mutated,
+            toast: toastMsg
+              ? { text: toastMsg, type: toastType, nonce: Date.now() }
+              : state.toast,
+          };
+        }),
+
+      reorderChildPlace: (dayId, childId, delta) =>
+        set((state) => ({
+          ...mutateActiveTripInState(state, (trip) => ({
+            ...trip,
+            days: trip.days.map((day) => {
+              if (day.id !== dayId) return day;
+              const child = day.items.find((p) => p.id === childId);
+              if (!child?.parentId) return day;
+
+              const siblingIndices: number[] = [];
+              day.items.forEach((p, idx) => {
+                if (p.parentId === child.parentId) siblingIndices.push(idx);
+              });
+              const posInSiblings = siblingIndices.findIndex(
+                (idx) => day.items[idx].id === childId
+              );
+              const swapPos = posInSiblings + delta;
+              if (
+                posInSiblings < 0 ||
+                swapPos < 0 ||
+                swapPos >= siblingIndices.length
+              ) {
+                return day;
+              }
+
+              const nextItems = [...day.items];
+              const aIdx = siblingIndices[posInSiblings];
+              const bIdx = siblingIndices[swapPos];
+              const tmp = nextItems[aIdx];
+              nextItems[aIdx] = nextItems[bIdx];
+              nextItems[bIdx] = tmp;
+
+              return { ...day, items: syncDayTransits(nextItems) };
+            }),
+          })),
+        })),
+
       moveWishlistToDay: (placeId, dayId) => {
         get().movePlaceBetweenContainers(placeId, 'wishlist', dayId);
       },
@@ -1286,10 +1531,103 @@ export const useTripStore = create<TripStoreState>()(
       ) =>
         set((state) => ({
           ...mutateActiveTripInState(state, (trip) => {
-            let movedItem: PlaceItem | undefined;
             let nextWishlist = [...trip.wishlist];
             let nextDays = trip.days.map((d) => ({ ...d, items: [...d.items] }));
 
+            // Same-day reorder: preserve parent+children blocks & child sibling reordering
+            if (
+              sourceContainerId === targetContainerId &&
+              sourceContainerId !== 'wishlist'
+            ) {
+              const day = nextDays.find((d) => d.id === sourceContainerId);
+              if (!day) return trip;
+              const oldIdx = day.items.findIndex((p) => p.id === placeId);
+              if (oldIdx === -1) return trip;
+
+              const moved = day.items[oldIdx];
+              const safeTargetIdx =
+                targetIndex !== undefined && targetIndex >= 0
+                  ? Math.min(targetIndex, day.items.length - 1)
+                  : day.items.length - 1;
+              if (safeTargetIdx === oldIdx) return trip;
+
+              const overItem = day.items[safeTargetIdx];
+
+              if (moved.parentId) {
+                // Dragging a nested child inside the same day
+                const [extracted] = day.items.splice(oldIdx, 1);
+                let updatedChild: PlaceItem = extracted;
+                if (overItem && overItem.parentId === moved.parentId) {
+                  // Reorder among siblings under the same parent
+                  updatedChild = extracted;
+                } else if (overItem && overItem.parentId) {
+                  // Dropped onto another parent's child -> adopt that parent
+                  const { transitToNext: _t, ...rest } = extracted;
+                  updatedChild = { ...rest, parentId: overItem.parentId };
+                } else if (overItem && overItem.id === moved.parentId) {
+                  // Dropped back onto own parent -> place first among children
+                  updatedChild = extracted;
+                } else {
+                  // Dragged out of parent's block -> promote to independent
+                  const { parentId: _p, transitToNext: _t, ...rest } = extracted;
+                  updatedChild = rest;
+                }
+                const insertAt = Math.min(safeTargetIdx, day.items.length);
+                day.items.splice(insertAt, 0, updatedChild);
+              } else {
+                // Dragging a top-level item: move it together with any nested children!
+                const ownKids = day.items.filter((p) => p.parentId === placeId);
+                if (
+                  overItem &&
+                  (overItem.id === placeId || overItem.parentId === placeId)
+                ) {
+                  return trip;
+                }
+                const blockIds = new Set([
+                  placeId,
+                  ...ownKids.map((k) => k.id),
+                ]);
+                const block: PlaceItem[] = [moved, ...ownKids];
+                const remaining = day.items.filter((p) => !blockIds.has(p.id));
+
+                let insertAt = remaining.length;
+                if (overItem) {
+                  const anchorId =
+                    safeTargetIdx < oldIdx && overItem.parentId
+                      ? overItem.parentId
+                      : overItem.id;
+                  const anchorIdx = remaining.findIndex(
+                    (p) => p.id === anchorId
+                  );
+                  if (anchorIdx >= 0) {
+                    if (safeTargetIdx > oldIdx) {
+                      // Moving down -> insert AFTER anchor (and its children if anchor is a parent)
+                      let afterIdx = anchorIdx + 1;
+                      const anchorParentId =
+                        remaining[anchorIdx].parentId || remaining[anchorIdx].id;
+                      while (
+                        afterIdx < remaining.length &&
+                        remaining[afterIdx].parentId === anchorParentId
+                      ) {
+                        afterIdx += 1;
+                      }
+                      insertAt = afterIdx;
+                    } else {
+                      // Moving up -> insert BEFORE anchor
+                      insertAt = anchorIdx;
+                    }
+                  }
+                }
+                remaining.splice(insertAt, 0, ...block);
+                day.items = remaining;
+              }
+
+              day.items = syncDayTransits(day.items);
+              return { ...trip, days: nextDays };
+            }
+
+            // Cross-container move or wishlist reorder
+            let movedItem: PlaceItem | undefined;
             if (sourceContainerId === 'wishlist') {
               const idx = nextWishlist.findIndex((p) => p.id === placeId);
               if (idx === -1) return trip;
@@ -1300,12 +1638,24 @@ export const useTripStore = create<TripStoreState>()(
               const idx = srcDay.items.findIndex((p) => p.id === placeId);
               if (idx === -1) return trip;
               [movedItem] = srcDay.items.splice(idx, 1);
+              // Promote any children left behind in source day so they are never orphaned
+              srcDay.items = srcDay.items.map((p) => {
+                if (p.parentId === placeId) {
+                  const { parentId: _p, transitToNext: _t, ...rest } = p;
+                  return rest;
+                }
+                return p;
+              });
             }
 
             if (!movedItem) return trip;
 
             if (sourceContainerId !== targetContainerId) {
-              const { transitToNext: _removed, ...clean } = movedItem;
+              const {
+                transitToNext: _removed,
+                parentId: _removedParent,
+                ...clean
+              } = movedItem;
               movedItem = {
                 ...clean,
                 isPlanB:
@@ -1350,10 +1700,10 @@ export const useTripStore = create<TripStoreState>()(
             ...trip,
             days: trip.days.map((day) => {
               if (day.id !== dayId) return day;
-              const mainItems = day.items.filter((i) => !i.isPlanB);
-              const mainIdx = mainItems.findIndex((i) => i.id === placeId);
-              const nextMain = mainIdx >= 0 ? mainItems[mainIdx + 1] : undefined;
-              if (!nextMain) return day;
+              const hierarchy = buildDayHierarchy(day.items);
+              const nextInfo = hierarchy.nextTargetById.get(placeId);
+              if (!nextInfo) return day;
+              const nextMain = nextInfo.target;
 
               return {
                 ...day,
@@ -1367,17 +1717,33 @@ export const useTripStore = create<TripStoreState>()(
                   );
                   const existing = item.transitToNext;
                   const keepManual = existing?.isManualOverride ?? false;
+                  const dist = Math.round(straight * 1.3);
+                  const dur = keepManual
+                    ? existing!.durationMinutes
+                    : estimateDurationMinutes(straight, mode);
+                  const prevLeg = existing?.legs?.[0];
                   return {
                     ...item,
                     transitToNext: {
                       mode,
-                      distanceMeters: Math.round(straight * 1.3),
-                      durationMinutes: keepManual
-                        ? existing!.durationMinutes
-                        : estimateDurationMinutes(straight, mode),
+                      distanceMeters: dist,
+                      durationMinutes: dur,
                       isManualOverride: keepManual,
                       routeTargetId: nextMain.id,
                       routeGeoJson: undefined,
+                      legs: [
+                        {
+                          id:
+                            prevLeg?.id ||
+                            `leg-mig-${item.id.slice(0, 10)}-${nextMain.id.slice(0, 10)}`,
+                          mode,
+                          fromName: prevLeg?.fromName || item.name,
+                          toName: prevLeg?.toName || nextMain.name,
+                          durationMinutes: dur,
+                          distanceMeters: dist,
+                          ...(prevLeg?.note ? { note: prevLeg.note } : {}),
+                        },
+                      ],
                     },
                   };
                 }),
@@ -1392,17 +1758,114 @@ export const useTripStore = create<TripStoreState>()(
             ...trip,
             days: trip.days.map((day) => {
               if (day.id !== dayId) return day;
+              const hierarchy = buildDayHierarchy(day.items);
+              const nextInfo = hierarchy.nextTargetById.get(placeId);
+              const nextMain = nextInfo?.target;
               return {
                 ...day,
                 items: day.items.map((item) => {
                   if (item.id !== placeId || !item.transitToNext) return item;
+                  const mins = Math.max(1, Math.round(durationMinutes));
+                  const existing = item.transitToNext;
+                  let nextLegs = existing.legs;
+                  if (nextMain) {
+                    if (!nextLegs || nextLegs.length <= 1) {
+                      const prev = nextLegs?.[0];
+                      nextLegs = [
+                        {
+                          id:
+                            prev?.id ||
+                            `leg-mig-${item.id.slice(0, 10)}-${nextMain.id.slice(0, 10)}`,
+                          mode: existing.mode,
+                          fromName: prev?.fromName || item.name,
+                          toName: prev?.toName || nextMain.name,
+                          durationMinutes: mins,
+                          distanceMeters: existing.distanceMeters,
+                          ...(prev?.note ? { note: prev.note } : {}),
+                        },
+                      ];
+                    }
+                  }
                   return {
                     ...item,
                     transitToNext: {
-                      ...item.transitToNext,
-                      durationMinutes: Math.max(1, Math.round(durationMinutes)),
+                      ...existing,
+                      durationMinutes: mins,
                       isManualOverride: true,
+                      legs: nextLegs,
                     },
+                  };
+                }),
+              };
+            }),
+          })),
+        })),
+
+      updateTransitLegs: (dayId, placeId, rawLegs) =>
+        set((state) => ({
+          ...mutateActiveTripInState(state, (trip) => ({
+            ...trip,
+            days: trip.days.map((day) => {
+              if (day.id !== dayId) return day;
+              const hierarchy = buildDayHierarchy(day.items);
+              const nextInfo = hierarchy.nextTargetById.get(placeId);
+              if (!nextInfo) return day;
+              const nextTarget = nextInfo.target;
+
+              return {
+                ...day,
+                items: day.items.map((item) => {
+                  if (item.id !== placeId) return item;
+                  const cleanLegs = sanitizeTransitLegs(
+                    rawLegs,
+                    item.name,
+                    nextTarget.name
+                  );
+                  if (cleanLegs.length === 0) return item;
+
+                  const straight = haversineDistanceMeters(
+                    item.lat,
+                    item.lng,
+                    nextTarget.lat,
+                    nextTarget.lng
+                  );
+                  const fallbackDist = Math.round(straight * 1.3);
+                  const totalDur = cleanLegs.reduce(
+                    (sum, l) => sum + (l.durationMinutes || 0),
+                    0
+                  );
+                  const hasDist = cleanLegs.some(
+                    (l) => l.distanceMeters !== undefined && l.distanceMeters > 0
+                  );
+                  const totalDist = hasDist
+                    ? cleanLegs.reduce(
+                        (sum, l) => sum + (l.distanceMeters ?? 0),
+                        0
+                      )
+                    : item.transitToNext?.distanceMeters ?? fallbackDist;
+                  const dominantMode =
+                    cleanLegs.length === 1
+                      ? cleanLegs[0].mode
+                      : pickPrimaryModeFromLegs(cleanLegs);
+
+                  return {
+                    ...item,
+                    transitToNext: normalizeTransitInfo(
+                      {
+                        mode: dominantMode,
+                        durationMinutes: Math.max(1, totalDur),
+                        distanceMeters: totalDist,
+                        isManualOverride: true,
+                        routeTargetId: nextTarget.id,
+                        routeGeoJson:
+                          cleanLegs.length === 1
+                            ? item.transitToNext?.routeGeoJson
+                            : undefined,
+                        legs: cleanLegs,
+                      },
+                      item,
+                      nextTarget
+                    ),
                   };
                 }),
               };
@@ -1416,10 +1879,10 @@ export const useTripStore = create<TripStoreState>()(
             ...trip,
             days: trip.days.map((day) => {
               if (day.id !== dayId) return day;
-              const mainItems = day.items.filter((i) => !i.isPlanB);
-              const mainIdx = mainItems.findIndex((i) => i.id === placeId);
-              const nextMain = mainIdx >= 0 ? mainItems[mainIdx + 1] : undefined;
-              if (!nextMain) return day;
+              const hierarchy = buildDayHierarchy(day.items);
+              const nextInfo = hierarchy.nextTargetById.get(placeId);
+              if (!nextInfo) return day;
+              const nextMain = nextInfo.target;
               return {
                 ...day,
                 items: day.items.map((item) => {
@@ -1430,16 +1893,29 @@ export const useTripStore = create<TripStoreState>()(
                     nextMain.lat,
                     nextMain.lng
                   );
+                  const dist = Math.round(straight * 1.3);
+                  const dur = estimateDurationMinutes(
+                    straight,
+                    item.transitToNext.mode
+                  );
                   return {
                     ...item,
                     transitToNext: {
                       ...item.transitToNext,
-                      distanceMeters: Math.round(straight * 1.3),
-                      durationMinutes: estimateDurationMinutes(
-                        straight,
-                        item.transitToNext.mode
-                      ),
+                      distanceMeters: dist,
+                      durationMinutes: dur,
                       isManualOverride: false,
+                      routeTargetId: nextMain.id,
+                      legs: [
+                        {
+                          id: `leg-mig-${item.id.slice(0, 10)}-${nextMain.id.slice(0, 10)}`,
+                          mode: item.transitToNext.mode,
+                          fromName: item.name,
+                          toName: nextMain.name,
+                          durationMinutes: dur,
+                          distanceMeters: dist,
+                        },
+                      ],
                     },
                   };
                 }),
@@ -1551,7 +2027,7 @@ export const useTripStore = create<TripStoreState>()(
     }),
     {
       name: 'triparc-storage',
-      version: 4,
+      version: 5,
       migrate: (persistedState: unknown) => {
         if (!persistedState || typeof persistedState !== 'object') {
           return persistedState as TripStoreState;
@@ -1587,7 +2063,10 @@ export const useTripStore = create<TripStoreState>()(
           !Array.isArray(p.noteCards) ||
           p.noteCards.some(
             (c) => c.kind === 'shopping' && !Array.isArray(c.items)
-          );
+          ) ||
+          (p.transitToNext &&
+            (!Array.isArray(p.transitToNext.legs) ||
+              p.transitToNext.legs.length === 0));
         const needsNorm = state.trips.some(
           (t) =>
             !isValidUuid(t.id) ||

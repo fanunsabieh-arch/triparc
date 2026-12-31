@@ -264,7 +264,7 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
       >
         {/* Map occupies upper area dynamically so fitBounds centers cleanly in visible sky! */}
         <div
-          className="absolute inset-x-0 top-0"
+          className="absolute inset-x-0 top-0 z-0 overflow-hidden"
           style={{
             height: `${Math.max(24, 100 - currentHeightPct + 4)}%`,
             transition: isSheetDragging ? 'none' : 'height 220ms cubic-bezier(0.22, 1, 0.36, 1)',

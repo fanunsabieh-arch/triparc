@@ -89,6 +89,10 @@ function sanitizeCloudPlace(raw: unknown, fallbackCurrency: CurrencyCode): Place
 
   return normalizePlaceNoteFields({
     id: placeId,
+    parentId:
+      typeof r.parentId === 'string' && r.parentId.trim()
+        ? r.parentId.trim()
+        : undefined,
     name:
       typeof r.name === 'string' && r.name.trim()
         ? r.name.trim()
@@ -178,7 +182,10 @@ export function hydrateCloudRowToTrip(row: CloudTripRow): Trip {
   const wishlist = rawWishlist
     .map((item) => sanitizeCloudPlace(item, baseCurrency))
     .filter((item): item is PlaceItem => item !== null)
-    .map((item) => ({ ...item, isPlanB: false }));
+    .map((item) => {
+      const { parentId: _p, ...rest } = item;
+      return { ...rest, isPlanB: false };
+    });
 
   const rowCreatedMs = Date.parse(row.created_at);
   const rowUpdatedMs = Date.parse(row.updated_at);

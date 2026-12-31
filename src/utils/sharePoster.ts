@@ -6,11 +6,13 @@ import {
   Trip,
 } from '../types/trip';
 import {
+  buildDayHierarchy,
   buildQuadraticBezierArc,
   convertToBaseCurrency,
   formatDistance,
   formatDuration,
 } from './geo';
+import { getTransitLegs } from './transitLegs';
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -416,24 +418,47 @@ export async function generateTripPosterPng(trip: Trip): Promise<{
       ctx.fillText('当日暂未安排主行程站点', PAD + 22, cy + 16);
     } else {
       mainItems.forEach((p, idx) => {
-        // Sequence circle
-        ctx.beginPath();
-        ctx.arc(PAD + 33, cy + 14, 12, 0, Math.PI * 2);
-        ctx.fillStyle = day.color;
-        ctx.fill();
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = `700 12px ${FONT}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(String(idx + 1), PAD + 33, cy + 14.5);
+        const hierarchy = buildDayHierarchy(day.items);
+        const seqLabel = hierarchy.seqLabelById.get(p.id) || String(idx + 1);
+        const isChild = hierarchy.parentById.has(p.id);
+        const indentX = isChild ? 20 : 0;
+
+        // Sequence circle / pill
+        if (isChild) {
+          drawRoundedRect(ctx, PAD + 22 + indentX, cy + 4, 30, 20, 10);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fill();
+          ctx.strokeStyle = day.color;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.fillStyle = day.color;
+          ctx.font = `700 10.5px ${FONT}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(seqLabel, PAD + 37 + indentX, cy + 14.5);
+        } else {
+          ctx.beginPath();
+          ctx.arc(PAD + 33, cy + 14, 12, 0, Math.PI * 2);
+          ctx.fillStyle = day.color;
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `700 12px ${FONT}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(seqLabel, PAD + 33, cy + 14.5);
+        }
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
 
         // Place Name + Meta
         ctx.fillStyle = '#0F172A';
         ctx.font = `700 15px ${FONT}`;
-        const nameText = truncateText(ctx, p.name, CONTENT_W - 220);
-        ctx.fillText(nameText, PAD + 56, cy + 18);
+        const nameText = truncateText(
+          ctx,
+          p.name,
+          CONTENT_W - 220 - indentX
+        );
+        ctx.fillText(nameText, PAD + 56 + indentX, cy + 18);
 
         // Right-aligned Stay + Booking
         const metaRight = [
@@ -462,9 +487,9 @@ export async function generateTripPosterPng(trip: Trip): Promise<{
             truncateText(
               ctx,
               `[${CATEGORY_META[p.category].label}] ${p.localName}`,
-              CONTENT_W - 80
+              CONTENT_W - 80 - indentX
             ),
-            PAD + 56,
+            PAD + 56 + indentX,
             cy + 36
           );
           rowAdvance = 50;
@@ -473,7 +498,7 @@ export async function generateTripPosterPng(trip: Trip): Promise<{
           ctx.font = `400 12px ${FONT}`;
           ctx.fillText(
             `[${CATEGORY_META[p.category].label}]`,
-            PAD + 56,
+            PAD + 56 + indentX,
             cy + 34
           );
         }
@@ -481,21 +506,29 @@ export async function generateTripPosterPng(trip: Trip): Promise<{
         cy += rowAdvance + 16;
 
         // Transit connector to next stop
-        if (idx < mainItems.length - 1 && p.transitToNext) {
+        const nextInfo = hierarchy.nextTargetById.get(p.id);
+        if (nextInfo && p.transitToNext) {
+          const legs = getTransitLegs(p.transitToNext, p, nextInfo.target);
           ctx.strokeStyle = `${day.color}55`;
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.moveTo(PAD + 33, cy - 16);
-          ctx.lineTo(PAD + 33, cy + 10);
+          ctx.moveTo(PAD + 33 + indentX, cy - 16);
+          ctx.lineTo(PAD + 33 + indentX, cy + 10);
           ctx.stroke();
 
           ctx.fillStyle = '#64748B';
           ctx.font = `500 11.5px ${FONT}`;
+          const transitSummaryText =
+            legs.length > 1
+              ? `↓ ${legs.length}段 (${legs
+                  .map((l) => TRANSIT_MODE_META[l.mode].shortLabel)
+                  .join('→')}) · 共${formatDuration(p.transitToNext.durationMinutes)}`
+              : `↓ ${TRANSIT_MODE_META[p.transitToNext.mode].label} · 约 ${formatDistance(
+                  p.transitToNext.distanceMeters
+                )} · ${p.transitToNext.durationMinutes} 分钟`;
           ctx.fillText(
-            `↓ ${TRANSIT_MODE_META[p.transitToNext.mode].label} · 约 ${formatDistance(
-              p.transitToNext.distanceMeters
-            )} · ${p.transitToNext.durationMinutes} 分钟`,
-            PAD + 56,
+            truncateText(ctx, transitSummaryText, CONTENT_W - 80 - indentX),
+            PAD + 56 + indentX,
             cy + 2
           );
           cy += 26;

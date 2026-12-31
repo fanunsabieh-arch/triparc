@@ -14,13 +14,19 @@ import {
   Route,
   Loader2,
   Calendar,
+  RotateCcw,
 } from 'lucide-react';
 import { useActiveTrip, useTripStore } from '../store/useTripStore';
 import { CURRENCY_META, DayPlan, PlaceItem } from '../types/trip';
-import { convertToBaseCurrency, formatDuration } from '../utils/geo';
+import {
+  buildDayHierarchy,
+  convertToBaseCurrency,
+  formatDuration,
+} from '../utils/geo';
 import { fetchGeoapifyRoute } from '../services/searchService';
 import { PlaceCard } from './PlaceCard';
 import { TransitSegmentBar } from './TransitSegmentBar';
+import { OptimizeRouteModal } from './OptimizeRouteModal';
 
 function addDaysToDate(startDate: string, offset: number): string {
   const parts = startDate.split('-').map(Number);
@@ -79,58 +85,75 @@ const DayDropTab: React.FC<DayDropTabProps> = ({ day, active, onClick }) => {
 interface DaySectionProps {
   day: DayPlan;
   canDelete: boolean;
+  onRequestOptimize: (day: DayPlan) => void;
 }
 
-const DaySection: React.FC<DaySectionProps> = ({ day, canDelete }) => {
+const DaySection: React.FC<DaySectionProps> = ({
+  day,
+  canDelete,
+  onRequestOptimize,
+}) => {
   const trip = useActiveTrip();
 
+  const sharedPreviewTrip = useTripStore((s) => s.sharedPreviewTrip);
   const geoapifyApiKey = useTripStore((s) => s.geoapifyApiKey);
   const updateDayTitle = useTripStore((s) => s.updateDayTitle);
   const deleteDay = useTripStore((s) => s.deleteDay);
-  const optimizeDayRoute = useTripStore((s) => s.optimizeDayRoute);
+  const lastRouteOptimizeUndo = useTripStore((s) => s.lastRouteOptimizeUndo);
+  const undoLastRouteOptimize = useTripStore((s) => s.undoLastRouteOptimize);
+  const setPlaceParent = useTripStore((s) => s.setPlaceParent);
+  const reorderChildPlace = useTripStore((s) => s.reorderChildPlace);
   const cacheGeoapifyRoute = useTripStore((s) => s.cacheGeoapifyRoute);
   const showToast = useTripStore((s) => s.showToast);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(day.title);
   const [batchRouting, setBatchRouting] = useState(false);
+  const [collapsedParents, setCollapsedParents] = useState<
+    Record<string, boolean>
+  >({});
 
   const { setNodeRef, isOver } = useDroppable({
     id: day.id,
     data: { type: 'container', containerId: day.id },
   });
 
-  // Compute Day metrics (strictly excluding Plan B items!)
+  const hierarchy = useMemo(() => buildDayHierarchy(day.items), [day.items]);
+
+  // Top-level display order preserves Plan B interleaving while grouping children underneath each parent
+  const topLevelItemsInOrder = useMemo(
+    () => day.items.filter((item) => !hierarchy.parentById.has(item.id)),
+    [day.items, hierarchy]
+  );
+
+  // Compute Day metrics (strictly excluding Plan B items; counting every parent & child once)
   const stats = useMemo(() => {
     let stayMinutes = 0;
     let transitMinutes = 0;
     let budgetBase = 0;
     let planBCount = 0;
-    const mainItems: PlaceItem[] = [];
 
     for (const item of day.items) {
       if (item.isPlanB) {
         planBCount += 1;
         continue;
       }
-      mainItems.push(item);
       stayMinutes += item.stayMinutes || 0;
       budgetBase += convertToBaseCurrency(
         item.cost,
         item.currency,
         trip.exchangeRates
       );
-    }
-
-    for (let i = 0; i < mainItems.length - 1; i++) {
-      transitMinutes += mainItems[i].transitToNext?.durationMinutes ?? 0;
+      if (hierarchy.nextTargetById.has(item.id)) {
+        transitMinutes += item.transitToNext?.durationMinutes ?? 0;
+      }
     }
 
     const totalMinutes = stayMinutes + transitMinutes;
     const isOverloaded = totalMinutes > 600; // > 10 hours anti-special-forces warning
 
     return {
-      mainItems,
+      topMainItems: hierarchy.topLevelMain,
       stayMinutes,
       transitMinutes,
       totalMinutes,
@@ -138,53 +161,43 @@ const DaySection: React.FC<DaySectionProps> = ({ day, canDelete }) => {
       budgetBase,
       planBCount,
     };
-  }, [day.items, trip.exchangeRates]);
+  }, [day.items, hierarchy, trip.exchangeRates]);
 
-  // Build map: placeId -> { seqNumber, nextMain, nextSeqNumber, skippedPlanB }
-  const itemMetaMap = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        seqNumber?: number;
-        nextMain?: PlaceItem;
-        nextSeqNumber?: number;
-        skippedPlanB: boolean;
+  // IDs actually rendered in the sortable list right now (respects collapsed parent groups)
+  const visibleSortableIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const top of topLevelItemsInOrder) {
+      ids.push(top.id);
+      const kids = hierarchy.childrenByParent.get(top.id) ?? [];
+      if (kids.length > 0 && !collapsedParents[top.id]) {
+        for (const kid of kids) {
+          ids.push(kid.id);
+        }
       }
-    >();
+    }
+    return ids;
+  }, [topLevelItemsInOrder, hierarchy, collapsedParents]);
 
-    const mainPositions: Array<{ idx: number; item: PlaceItem; seq: number }> =
-      [];
-    day.items.forEach((item, idx) => {
-      if (!item.isPlanB) {
-        mainPositions.push({ idx, item, seq: mainPositions.length + 1 });
-      }
-    });
-
-    mainPositions.forEach((entry, mIdx) => {
-      const nextEntry = mainPositions[mIdx + 1];
-      map.set(entry.item.id, {
-        seqNumber: entry.seq,
-        nextMain: nextEntry?.item,
-        nextSeqNumber: nextEntry?.seq,
-        skippedPlanB: nextEntry ? nextEntry.idx > entry.idx + 1 : false,
-      });
-    });
-
-    return map;
-  }, [day.items]);
+  const toggleParentCollapse = (parentId: string) => {
+    setCollapsedParents((prev) => ({
+      ...prev,
+      [parentId]: !prev[parentId],
+    }));
+  };
 
   const handleBatchRealRoutes = async () => {
     if (!geoapifyApiKey || batchRouting) return;
-    const mainItems = stats.mainItems;
+    const mainItems = stats.topMainItems;
     const pairs: Array<{ from: PlaceItem; to: PlaceItem }> = [];
     for (let i = 0; i < mainItems.length - 1; i++) {
       const from = mainItems[i];
       const to = mainItems[i + 1];
       const mode = from.transitToNext?.mode ?? 'walk';
+      const isMultiLeg = (from.transitToNext?.legs?.length ?? 0) > 1;
       const alreadyCached =
         from.transitToNext?.routeGeoJson &&
         from.transitToNext.routeTargetId === to.id;
-      if (!alreadyCached && mode !== 'flight') {
+      if (!alreadyCached && !isMultiLeg && mode !== 'flight') {
         pairs.push({ from, to });
       }
     }
@@ -232,6 +245,11 @@ const DaySection: React.FC<DaySectionProps> = ({ day, canDelete }) => {
       setTitleDraft(day.title);
     }
   };
+
+  const canUndoThisDay =
+    !sharedPreviewTrip &&
+    lastRouteOptimizeUndo?.tripId === trip.id &&
+    lastRouteOptimizeUndo?.dayId === day.id;
 
   const dateLabel = addDaysToDate(trip.startDate, day.dayIndex - 1);
   const baseSymbol = CURRENCY_META[trip.baseCurrency].symbol;
@@ -297,18 +315,34 @@ const DaySection: React.FC<DaySectionProps> = ({ day, canDelete }) => {
 
           {/* Day Header Tools */}
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => optimizeDayRoute(day.id)}
-              title="固定第 1 站，对后续主行程地点按最近邻算法自动顺路排序"
-              className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg text-[11px] font-medium bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 transition cursor-pointer shadow-2xs"
-            >
-              <Sparkles className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-indigo-500" />
-              <span className="sm:hidden">顺路</span>
-              <span className="hidden sm:inline">顺路排序</span>
-            </button>
+            {canUndoThisDay && (
+              <button
+                type="button"
+                data-testid="day-undo-optimize-btn"
+                onClick={() => undoLastRouteOptimize()}
+                title="撤销上次顺路排序，恢复原顺序与交通段"
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg text-[11px] font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 transition cursor-pointer shadow-2xs"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>撤销顺路</span>
+              </button>
+            )}
 
-            {geoapifyApiKey && stats.mainItems.length >= 2 && (
+            {!sharedPreviewTrip && (
+              <button
+                type="button"
+                data-testid={`optimize-day-btn-${day.id}`}
+                onClick={() => onRequestOptimize(day)}
+                title="预览并按距离智能顺路排序（固定第 1 站，支持撤销）"
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg text-[11px] font-medium bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 transition cursor-pointer shadow-2xs"
+              >
+                <Sparkles className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-indigo-500" />
+                <span className="sm:hidden">顺路</span>
+                <span className="hidden sm:inline">顺路排序</span>
+              </button>
+            )}
+
+            {geoapifyApiKey && stats.topMainItems.length >= 2 && (
               <button
                 type="button"
                 disabled={batchRouting}
@@ -325,7 +359,7 @@ const DaySection: React.FC<DaySectionProps> = ({ day, canDelete }) => {
               </button>
             )}
 
-            {canDelete && (
+            {canDelete && !sharedPreviewTrip && (
               <button
                 type="button"
                 onClick={() => {
@@ -347,7 +381,7 @@ const DaySection: React.FC<DaySectionProps> = ({ day, canDelete }) => {
           </div>
         </div>
 
-        {/* Day Stats & Overload Warning Bar (single sleek compact line on mobile) */}
+        {/* Day Stats & Overload Warning Bar */}
         <div className="mt-1.5 flex items-center gap-1.5 flex-wrap text-[10.5px] sm:text-[11px]">
           <span
             data-testid={`day-duration-${day.id}`}
@@ -387,10 +421,10 @@ const DaySection: React.FC<DaySectionProps> = ({ day, canDelete }) => {
         </div>
       </div>
 
-      {/* Sortable Day Items */}
+      {/* Sortable Day Items (with indented nested sub-place cards!) */}
       <div className="p-2 sm:p-3 space-y-1.5 min-h-[68px]">
         <SortableContext
-          items={day.items.map((p) => p.id)}
+          items={visibleSortableIds}
           strategy={verticalListSortingStrategy}
         >
           {day.items.length === 0 ? (
@@ -398,8 +432,16 @@ const DaySection: React.FC<DaySectionProps> = ({ day, canDelete }) => {
               从左侧搜索添加，或将待选池 / 其他天的卡片拖拽至此
             </div>
           ) : (
-            day.items.map((place) => {
-              const meta = itemMetaMap.get(place.id);
+            topLevelItemsInOrder.map((place) => {
+              const seqLabel = hierarchy.seqLabelById.get(place.id);
+              const nextInfo = hierarchy.nextTargetById.get(place.id);
+              const kids = hierarchy.childrenByParent.get(place.id) ?? [];
+              const kidsTotalStay = kids.reduce(
+                (sum, k) => sum + (k.stayMinutes || 0),
+                0
+              );
+              const isExpanded = !collapsedParents[place.id];
+
               return (
                 <React.Fragment key={place.id}>
                   <PlaceCard
@@ -407,16 +449,79 @@ const DaySection: React.FC<DaySectionProps> = ({ day, canDelete }) => {
                     containerId={day.id}
                     variant="day"
                     dayColor={day.color}
-                    seqNumber={meta?.seqNumber}
+                    seqLabel={seqLabel}
+                    nestedChildrenCount={kids.length}
+                    childrenTotalStayMinutes={kidsTotalStay}
+                    childrenExpanded={isExpanded}
+                    onToggleChildren={
+                      kids.length > 0
+                        ? () => toggleParentCollapse(place.id)
+                        : undefined
+                    }
                   />
-                  {!place.isPlanB && meta?.nextMain && (
+
+                  {/* Indented Nested Sub-Places Block (code-block style indentation!) */}
+                  {kids.length > 0 && isExpanded && (
+                    <div
+                      data-testid={`nested-children-${place.id}`}
+                      className="ml-4 sm:ml-6 pl-2.5 sm:pl-3 py-1 space-y-1 border-l-2 rounded-bl-lg"
+                      style={{ borderColor: `${day.color}60` }}
+                    >
+                      {kids.map((child, cIdx) => {
+                        const childSeqLabel = hierarchy.seqLabelById.get(
+                          child.id
+                        );
+                        const childNextInfo = hierarchy.nextTargetById.get(
+                          child.id
+                        );
+                        return (
+                          <React.Fragment key={child.id}>
+                            <PlaceCard
+                              place={child}
+                              containerId={day.id}
+                              variant="day"
+                              dayColor={day.color}
+                              seqLabel={childSeqLabel}
+                              isChild
+                              onPromoteFromParent={
+                                !sharedPreviewTrip
+                                  ? () => setPlaceParent(day.id, child.id, null)
+                                  : undefined
+                              }
+                              onMoveChildOffset={
+                                !sharedPreviewTrip
+                                  ? (delta) =>
+                                      reorderChildPlace(day.id, child.id, delta)
+                                  : undefined
+                              }
+                              canMoveChildUp={cIdx > 0}
+                              canMoveChildDown={cIdx < kids.length - 1}
+                            />
+                            {childNextInfo && (
+                              <TransitSegmentBar
+                                dayId={day.id}
+                                dayColor={day.color}
+                                from={child}
+                                to={childNextInfo.target}
+                                nextSeqLabel={childNextInfo.label}
+                                indented
+                              />
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Main Transit Bar to next top-level stop */}
+                  {!place.isPlanB && nextInfo && (
                     <TransitSegmentBar
                       dayId={day.id}
                       dayColor={day.color}
                       from={place}
-                      to={meta.nextMain}
-                      nextSeqNumber={meta.nextSeqNumber}
-                      skippedPlanB={meta.skippedPlanB}
+                      to={nextInfo.target}
+                      nextSeqLabel={nextInfo.label}
+                      skippedPlanB={nextInfo.skippedPlanB}
                     />
                   )}
                 </React.Fragment>
@@ -437,6 +542,11 @@ export const DayTimelinePanel: React.FC<{ hideTopTabs?: boolean }> = ({
   const selectedDayId = useTripStore((s) => s.selectedDayId);
   const setSelectedDayId = useTripStore((s) => s.setSelectedDayId);
   const addDay = useTripStore((s) => s.addDay);
+  const optimizeDayRoute = useTripStore((s) => s.optimizeDayRoute);
+
+  const [optimizeModalDayId, setOptimizeModalDayId] = useState<string | null>(
+    null
+  );
 
   const visibleDays = useMemo(() => {
     if (selectedDayId === 'all') return trip.days;
@@ -444,9 +554,14 @@ export const DayTimelinePanel: React.FC<{ hideTopTabs?: boolean }> = ({
     return found.length > 0 ? found : trip.days;
   }, [trip.days, selectedDayId]);
 
+  const optimizeModalDay = useMemo(
+    () => trip.days.find((d) => d.id === optimizeModalDayId) ?? null,
+    [trip.days, optimizeModalDayId]
+  );
+
   return (
     <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-slate-50/80">
-      {/* Timeline Sub-Header: Day Filter Tabs (hidden on mobile half-sheet since map pills are already right above) */}
+      {/* Timeline Sub-Header: Day Filter Tabs */}
       {!hideTopTabs && (
         <div className="px-3 sm:px-3.5 py-1.5 sm:py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0 overflow-x-auto no-scrollbar">
           <div className="flex items-center gap-1.5">
@@ -494,9 +609,17 @@ export const DayTimelinePanel: React.FC<{ hideTopTabs?: boolean }> = ({
             key={day.id}
             day={day}
             canDelete={trip.days.length > 1}
+            onRequestOptimize={(d) => setOptimizeModalDayId(d.id)}
           />
         ))}
       </div>
+
+      {/* Smart Route Optimization Preview & Confirmation Modal */}
+      <OptimizeRouteModal
+        day={optimizeModalDay}
+        onClose={() => setOptimizeModalDayId(null)}
+        onConfirm={(dayId) => optimizeDayRoute(dayId)}
+      />
     </main>
   );
 };

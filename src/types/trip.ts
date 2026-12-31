@@ -28,7 +28,14 @@ export interface NoteCard {
   items?: ShoppingChecklistItem[];
 }
 
-export type TransitMode = 'walk' | 'transit' | 'drive' | 'flight';
+export type TransitMode =
+  | 'walk'
+  | 'transit'
+  | 'train'
+  | 'taxi'
+  | 'drive'
+  | 'bike'
+  | 'flight';
 
 export type MapStyleId = 'liberty' | 'positron';
 
@@ -39,6 +46,20 @@ export interface RouteGeoJson {
   coordinates: [number, number][];
 }
 
+export interface TransitLeg {
+  id: string;
+  mode: TransitMode;
+  fromName: string;
+  toName: string;
+  durationMinutes: number;
+  distanceMeters?: number;
+  note?: string;
+  fromLat?: number;
+  fromLng?: number;
+  toLat?: number;
+  toLng?: number;
+}
+
 export interface TransitInfo {
   mode: TransitMode;
   durationMinutes: number;
@@ -47,10 +68,14 @@ export interface TransitInfo {
   routeGeoJson?: RouteGeoJson;
   /** Target PlaceItem ID that routeGeoJson was fetched for, used to invalidate stale routes on reorder */
   routeTargetId?: string;
+  /** Multi-segment transit legs (auto-migrated to a single leg for legacy data) */
+  legs?: TransitLeg[];
 }
 
 export interface PlaceItem {
   id: string;
+  /** Optional parent PlaceItem ID in the same DayPlan for 1-level nested sub-places */
+  parentId?: string | null;
   name: string;
   localName: string;
   lat: number;
@@ -161,30 +186,69 @@ export const CATEGORY_META: Record<
 
 export const TRANSIT_MODE_META: Record<
   TransitMode,
-  { label: string; shortLabel: string; gmapsMode: string; geoapifyMode: string }
+  {
+    label: string;
+    shortLabel: string;
+    gmapsMode: string;
+    naverMode: 'walk' | 'transit' | 'car' | 'bicycle';
+    appleDirflg: string;
+    geoapifyMode: string;
+  }
 > = {
   walk: {
     label: '步行',
     shortLabel: '步行',
     gmapsMode: 'walking',
+    naverMode: 'walk',
+    appleDirflg: 'w',
     geoapifyMode: 'walk',
   },
   transit: {
     label: '地铁公交',
-    shortLabel: '公交/地铁',
+    shortLabel: '地铁/公交',
     gmapsMode: 'transit',
+    naverMode: 'transit',
+    appleDirflg: 'r',
     geoapifyMode: 'transit',
   },
-  drive: {
-    label: '打车/驾车',
-    shortLabel: '驾车',
+  train: {
+    label: '铁路 / KTX / 高铁',
+    shortLabel: '铁路/KTX',
+    gmapsMode: 'transit',
+    naverMode: 'transit',
+    appleDirflg: 'r',
+    geoapifyMode: 'transit',
+  },
+  taxi: {
+    label: '打车',
+    shortLabel: '打车',
     gmapsMode: 'driving',
+    naverMode: 'car',
+    appleDirflg: 'd',
     geoapifyMode: 'drive',
   },
+  drive: {
+    label: '驾车',
+    shortLabel: '驾车',
+    gmapsMode: 'driving',
+    naverMode: 'car',
+    appleDirflg: 'd',
+    geoapifyMode: 'drive',
+  },
+  bike: {
+    label: '骑行',
+    shortLabel: '骑行',
+    gmapsMode: 'bicycling',
+    naverMode: 'bicycle',
+    appleDirflg: 'w',
+    geoapifyMode: 'bicycle',
+  },
   flight: {
-    label: '航班/高铁',
-    shortLabel: '航班/高铁',
+    label: '航班 / 城际',
+    shortLabel: '航班',
     gmapsMode: 'transit',
+    naverMode: 'transit',
+    appleDirflg: 'r',
     geoapifyMode: 'drive',
   },
 };

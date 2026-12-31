@@ -9,11 +9,13 @@ import {
   PlaceCategory,
   PlaceItem,
   TRANSIT_MODE_META,
+  TransitLeg,
   TransitMode,
   Trip,
   createDefaultExchangeRates,
 } from '../types/trip';
 import {
+  buildDayHierarchy,
   convertToBaseCurrency,
   formatDistance,
   formatDuration,
@@ -21,6 +23,12 @@ import {
   suggestTransitMode,
   syncDayTransits,
 } from './geo';
+import {
+  generateLegId,
+  getTransitLegs,
+  hasCustomLegs,
+  pickPrimaryModeFromLegs,
+} from './transitLegs';
 import {
   NOTE_CARD_KINDS,
   generateNoteCardId,
@@ -42,7 +50,17 @@ const CAT_LIST: PlaceCategory[] = [
 ];
 const BOOK_LIST: BookingStatus[] = ['none', 'todo', 'booked'];
 const CUR_LIST: CurrencyCode[] = ['CNY', 'JPY', 'KRW', 'USD', 'EUR'];
-const MODE_LIST: TransitMode[] = ['walk', 'transit', 'drive', 'flight'];
+// Keep indices 0..3 unchanged for 100% backward compatibility with existing d1/d2/d3 links;
+// codes 1..7 fit inside existing 3-bit transitMode field (bits 6..8).
+const MODE_LIST: TransitMode[] = [
+  'walk',
+  'transit',
+  'drive',
+  'flight',
+  'train',
+  'taxi',
+  'bike',
+];
 
 // =============================================================================
 // Legacy v1 & v2 Types (retained for full backward decoding & non-CompressionStream fallback)
@@ -112,7 +130,69 @@ type TripTupleV2 = [
 type ShoppingItemTupleV3 = string | [string, 1];
 type CardBodySlotV3 = string | ShoppingItemTupleV3[];
 type CardTupleV3 = [number, CardBodySlotV3] | [number, CardBodySlotV3, string];
-type PlaceTupleV3 = Array<string | number | CardTupleV3[]>;
+type LegTupleV3 = Array<string | number>;
+type PlaceTupleV3 = Array<string | number | CardTupleV3[] | LegTupleV3[]>;
+
+function packLegsSlotV3(
+  p: PlaceItem,
+  nextTarget: PlaceItem | undefined,
+  lite: boolean
+): LegTupleV3[] | 0 {
+  if (lite || p.isPlanB || !nextTarget || !p.transitToNext) return 0;
+  if (!hasCustomLegs(p.transitToNext, p.name, nextTarget.name)) return 0;
+
+  const legs = getTransitLegs(p.transitToNext, p, nextTarget);
+  if (legs.length === 0) return 0;
+
+  return legs.map((leg): LegTupleV3 => {
+    const mIdx = Math.max(0, MODE_LIST.indexOf(leg.mode));
+    const tuple: LegTupleV3 = [
+      mIdx,
+      Math.max(1, Math.round(leg.durationMinutes || 15)),
+      leg.fromName?.trim() || '',
+      leg.toName?.trim() || '',
+      leg.distanceMeters && leg.distanceMeters > 0
+        ? Math.round(leg.distanceMeters)
+        : 0,
+      leg.note?.trim() || '',
+    ];
+    while (tuple.length > 2) {
+      const last = tuple[tuple.length - 1];
+      if (last === '' || last === 0) tuple.pop();
+      else break;
+    }
+    return tuple;
+  });
+}
+
+function unpackLegsSlotV3(raw: unknown): TransitLeg[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const legs: TransitLeg[] = [];
+  for (const entry of raw) {
+    if (!Array.isArray(entry)) continue;
+    const mIdx = Number(entry[0] ?? 1);
+    const mode: TransitMode = MODE_LIST[mIdx] ?? 'transit';
+    const dur = Math.max(1, Math.round(Number(entry[1] ?? 15) || 15));
+    const fromName = entry[2] !== undefined ? String(entry[2]) : '';
+    const toName = entry[3] !== undefined ? String(entry[3]) : '';
+    const distRaw = entry[4] !== undefined ? Number(entry[4]) : 0;
+    const note = entry[5] !== undefined ? String(entry[5]).trim() : '';
+
+    const leg: TransitLeg = {
+      id: generateLegId(),
+      mode,
+      fromName,
+      toName,
+      durationMinutes: dur,
+      ...(Number.isFinite(distRaw) && distRaw > 0
+        ? { distanceMeters: Math.round(distRaw) }
+        : {}),
+      ...(note ? { note } : {}),
+    };
+    legs.push(leg);
+  }
+  return legs.length > 0 ? legs : undefined;
+}
 
 function packLiteNoteSummary(place: PlaceItem): string {
   const cards = getPlaceNoteCards(place);
@@ -299,7 +379,8 @@ function packPlaceV3(
   baseCurIdx: number,
   lite: boolean,
   coordState: { lastLat: number; lastLng: number; hasAnchor: boolean },
-  omitNotesInLite = false
+  omitNotesInLite = false,
+  parentOneBasedIdx = 0
 ): PlaceTupleV3 {
   const latInt = Math.round(p.lat * 1e5);
   const lngInt = Math.round(p.lng * 1e5);
@@ -319,11 +400,19 @@ function packPlaceV3(
   if (!p.isPlanB && nextMain && p.transitToNext) {
     const straight = haversineDistanceMeters(p.lat, p.lng, nextMain.lat, nextMain.lng);
     const autoMode = suggestTransitMode(straight);
-    if (p.transitToNext.mode !== autoMode || p.transitToNext.isManualOverride) {
+    if (
+      p.transitToNext.mode !== autoMode ||
+      p.transitToNext.isManualOverride ||
+      (p.transitToNext.legs && p.transitToNext.legs.length > 1)
+    ) {
       const mIdx = MODE_LIST.indexOf(p.transitToNext.mode);
       if (mIdx >= 0) modeCode = mIdx + 1;
     }
-    if (p.transitToNext.isManualOverride && p.transitToNext.durationMinutes > 0) {
+    if (
+      (p.transitToNext.isManualOverride ||
+        (p.transitToNext.legs && p.transitToNext.legs.length > 1)) &&
+      p.transitToNext.durationMinutes > 0
+    ) {
       manualDur = Math.round(p.transitToNext.durationMinutes);
     }
   }
@@ -350,6 +439,8 @@ function packPlaceV3(
   const staySlot =
     p.stayMinutes === 60 ? 0 : p.stayMinutes === 0 ? -1 : Math.round(p.stayMinutes);
   const costSlot = p.cost > 0 ? p.cost : 0;
+  const legsSlot = packLegsSlotV3(p, nextMain, lite);
+  const parentSlot = !lite && parentOneBasedIdx > 0 ? parentOneBasedIdx : 0;
 
   const tuple: PlaceTupleV3 = [
     p.name,
@@ -363,6 +454,8 @@ function packPlaceV3(
     packNoteSlotV3(p, lite, omitNotesInLite),
     lite ? '' : p.openingHoursNote?.trim() || '',
     lite ? '' : p.externalUrl?.trim() ? packUrlV3(p.externalUrl) : '',
+    legsSlot,
+    parentSlot,
   ];
 
   // Trim trailing empty strings, empty arrays, and zero defaults so lite & sparse places stay tiny
@@ -386,7 +479,7 @@ function unpackPlaceV3(
   tuple: PlaceTupleV3,
   baseCurrency: CurrencyCode,
   coordState: { lastLat: number; lastLng: number; hasAnchor: boolean }
-): PlaceItem {
+): { item: PlaceItem; parentOneBasedIdx: number } {
   const name = String(tuple[0] || '未命名地点');
   const rawLat = Number(tuple[1] ?? 0);
   const rawLng = Number(tuple[2] ?? 0);
@@ -415,6 +508,11 @@ function unpackPlaceV3(
   const { notes, noteCards } = unpackNoteSlotV3(tuple[8], placeId);
   const openingHoursNote = tuple[9] ? String(tuple[9]) : '';
   const externalUrl = tuple[10] ? unpackUrlV3(String(tuple[10])) : '';
+  const unpackedLegs = unpackLegsSlotV3(tuple[11]);
+  const parentOneBasedIdx =
+    tuple[12] !== undefined && Number.isFinite(Number(tuple[12]))
+      ? Math.max(0, Math.trunc(Number(tuple[12])))
+      : 0;
 
   const item: PlaceItem = {
     id: placeId,
@@ -435,7 +533,23 @@ function unpackPlaceV3(
     isPlanB,
   };
 
-  if (!isPlanB && modeCode >= 1 && MODE_LIST[modeCode - 1]) {
+  if (!isPlanB && unpackedLegs && unpackedLegs.length > 0) {
+    const totalDur = unpackedLegs.reduce((s, l) => s + l.durationMinutes, 0);
+    const totalDist = unpackedLegs.reduce(
+      (s, l) => s + (l.distanceMeters ?? 0),
+      0
+    );
+    item.transitToNext = {
+      mode:
+        unpackedLegs.length === 1
+          ? unpackedLegs[0].mode
+          : pickPrimaryModeFromLegs(unpackedLegs),
+      durationMinutes: Math.max(1, totalDur),
+      distanceMeters: totalDist,
+      isManualOverride: true,
+      legs: unpackedLegs,
+    };
+  } else if (!isPlanB && modeCode >= 1 && MODE_LIST[modeCode - 1]) {
     const manualDur =
       Number.isFinite(manualDurRaw) && manualDurRaw > 0
         ? Math.round(manualDurRaw)
@@ -448,7 +562,7 @@ function unpackPlaceV3(
     };
   }
 
-  return item;
+  return { item, parentOneBasedIdx };
 }
 
 // =============================================================================
@@ -797,22 +911,26 @@ export async function encodeTripToShareToken(
   const coordState = { lastLat: 0, lastLng: 0, hasAnchor: false };
 
   const daysTuple: DayTupleV3[] = trip.days.map((day, idx) => {
-    const mainItems = day.items.filter((i) => !i.isPlanB);
-    const nextMainById = new Map<string, PlaceItem>();
-    for (let i = 0; i < mainItems.length - 1; i++) {
-      nextMainById.set(mainItems[i].id, mainItems[i + 1]);
-    }
+    const hierarchy = buildDayHierarchy(day.items);
+    const indexById = new Map<string, number>();
+    day.items.forEach((item, i) => indexById.set(item.id, i));
 
-    const packedPlaces = day.items.map((p) =>
-      packPlaceV3(
+    const packedPlaces = day.items.map((p) => {
+      const nextTarget = hierarchy.nextTargetById.get(p.id)?.target;
+      const parentOneBasedIdx =
+        !lite && p.parentId && indexById.has(p.parentId)
+          ? indexById.get(p.parentId)! + 1
+          : 0;
+      return packPlaceV3(
         p,
-        nextMainById.get(p.id),
+        nextTarget,
         baseCurIdx,
         lite,
         coordState,
-        omitNotesInLite
-      )
-    );
+        omitNotesInLite,
+        parentOneBasedIdx
+      );
+    });
 
     const defaultTitle = `第 ${idx + 1} 天行程`;
     const titleStr = day.title.trim() === defaultTitle ? '' : day.title.trim();
@@ -887,10 +1005,11 @@ export async function buildShareUrl(
 }
 
 function finalizeDayItems(rawItems: PlaceItem[]): PlaceItem[] {
-  const mainItems = rawItems.filter((i) => !i.isPlanB);
-  for (let i = 0; i < mainItems.length - 1; i++) {
-    if (mainItems[i].transitToNext) {
-      mainItems[i].transitToNext!.routeTargetId = mainItems[i + 1].id;
+  const hierarchy = buildDayHierarchy(rawItems);
+  for (const item of rawItems) {
+    const nextInfo = hierarchy.nextTargetById.get(item.id);
+    if (nextInfo && item.transitToNext) {
+      item.transitToNext.routeTargetId = nextInfo.target.id;
     }
   }
   return syncDayTransits(rawItems);
@@ -944,18 +1063,30 @@ export async function decodeTripFromShareInput(
 
     const coordState = { lastLat: 0, lastLng: 0, hasAnchor: false };
 
-    const days = v3.d.map(([dayTitle, rawItems, customColor], idx) => ({
-      id: generateId('day'),
-      dayIndex: idx + 1,
-      title: dayTitle || `第 ${idx + 1} 天行程`,
-      color: customColor || DAY_COLORS[idx % DAY_COLORS.length],
-      items: finalizeDayItems(
-        (rawItems || []).map((t) => unpackPlaceV3(t, baseCurrency, coordState))
-      ),
-    }));
+    const days = v3.d.map(([dayTitle, rawItems, customColor], idx) => {
+      const unpacked = (rawItems || []).map((t) =>
+        unpackPlaceV3(t, baseCurrency, coordState)
+      );
+      const items = unpacked.map((u) => u.item);
+      unpacked.forEach((u, i) => {
+        if (u.parentOneBasedIdx > 0) {
+          const parentItem = items[u.parentOneBasedIdx - 1];
+          if (parentItem && parentItem.id !== items[i].id && !items[i].isPlanB) {
+            items[i].parentId = parentItem.id;
+          }
+        }
+      });
+      return {
+        id: generateId('day'),
+        dayIndex: idx + 1,
+        title: dayTitle || `第 ${idx + 1} 天行程`,
+        color: customColor || DAY_COLORS[idx % DAY_COLORS.length],
+        items: finalizeDayItems(items),
+      };
+    });
 
     const wishlist = (v3.w || []).map((t) => ({
-      ...unpackPlaceV3(t, baseCurrency, coordState),
+      ...unpackPlaceV3(t, baseCurrency, coordState).item,
       isPlanB: false,
     }));
 
@@ -1126,11 +1257,12 @@ export function generateChatShareText(trip: Trip, shareUrl?: string): string {
 
   trip.days.forEach((day) => {
     const dot = dayDots[(day.dayIndex - 1) % dayDots.length];
-    const mainItems = day.items.filter((i) => !i.isPlanB);
-    const stay = mainItems.reduce((s, p) => s + (p.stayMinutes || 0), 0);
-    const transit = mainItems.reduce(
-      (s, p, idx) =>
-        idx < mainItems.length - 1
+    const hierarchy = buildDayHierarchy(day.items);
+    const nonPlanB = day.items.filter((i) => !i.isPlanB);
+    const stay = nonPlanB.reduce((s, p) => s + (p.stayMinutes || 0), 0);
+    const transit = nonPlanB.reduce(
+      (s, p) =>
+        hierarchy.nextTargetById.has(p.id)
           ? s + (p.transitToNext?.durationMinutes ?? 0)
           : s,
       0
@@ -1139,17 +1271,38 @@ export function generateChatShareText(trip: Trip, shareUrl?: string): string {
     lines.push(`${dot} Day ${day.dayIndex} · ${day.title}`);
     lines.push(`   ⏱️ 总计 ${formatDuration(stay + transit)}`);
 
-    mainItems.forEach((p, idx) => {
+    hierarchy.topLevelMain.forEach((p) => {
+      const seq = hierarchy.seqLabelById.get(p.id) || '';
       const cat = CATEGORY_META[p.category].label;
       lines.push(
-        `   ${idx + 1}. ${p.name} [${cat}] (${formatDuration(p.stayMinutes)})`
+        `   ${seq}. ${p.name} [${cat}] (${formatDuration(p.stayMinutes)})`
       );
-      if (idx < mainItems.length - 1 && p.transitToNext) {
+      const kids = hierarchy.childrenByParent.get(p.id) ?? [];
+      kids.forEach((kid) => {
+        const kidSeq = hierarchy.seqLabelById.get(kid.id) || '';
+        const kidCat = CATEGORY_META[kid.category].label;
         lines.push(
-          `      ↓ ${TRANSIT_MODE_META[p.transitToNext.mode].shortLabel} ${formatDistance(
-            p.transitToNext.distanceMeters
-          )} · ${p.transitToNext.durationMinutes}分钟`
+          `      └ ${kidSeq} ${kid.name} [${kidCat}] (${formatDuration(kid.stayMinutes)})`
         );
+      });
+
+      const nextInfo = hierarchy.nextTargetById.get(p.id);
+      if (nextInfo && p.transitToNext) {
+        const legs = getTransitLegs(p.transitToNext, p, nextInfo.target);
+        if (legs.length > 1) {
+          const chain = legs
+            .map((l) => TRANSIT_MODE_META[l.mode].shortLabel)
+            .join('→');
+          lines.push(
+            `      ↓ ${legs.length}段 (${chain}) · 共${formatDuration(p.transitToNext.durationMinutes)}`
+          );
+        } else {
+          lines.push(
+            `      ↓ ${TRANSIT_MODE_META[p.transitToNext.mode].shortLabel} ${formatDistance(
+              p.transitToNext.distanceMeters
+            )} · ${p.transitToNext.durationMinutes}分钟`
+          );
+        }
       }
     });
     lines.push('');

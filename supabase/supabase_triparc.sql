@@ -192,6 +192,7 @@ declare
   v_result jsonb := '[]'::jsonb;
   v_item jsonb;
   v_place_id text;
+  v_parent_id text;
   v_raw_notes text;
   v_cards jsonb;
   v_card jsonb;
@@ -211,6 +212,14 @@ declare
   v_line text;
   v_notes_parts text[];
   v_final_notes text;
+  v_transit jsonb;
+  v_clean_legs jsonb;
+  v_leg jsonb;
+  v_leg_id text;
+  v_leg_mode text;
+  v_leg_dur int;
+  v_leg_total_dur int;
+  v_leg_obj jsonb;
 begin
   if p_items is null or jsonb_typeof(p_items) <> 'array' then
     return '[]'::jsonb;
@@ -226,6 +235,11 @@ begin
     v_place_id := nullif(btrim(coalesce(v_item->>'id', '')), '');
     if v_place_id is null then
       v_place_id := 'place-' || left(replace(gen_random_uuid()::text, '-', ''), 8);
+    end if;
+
+    v_parent_id := nullif(btrim(coalesce(v_item->>'parentId', '')), '');
+    if v_parent_id = v_place_id then
+      v_parent_id := null;
     end if;
 
     v_cards := '[]'::jsonb;
@@ -388,6 +402,78 @@ begin
       end if;
     end if;
 
+    -- Normalize transitToNext (accepts multi-leg `legs` AND legacy single-segment format)
+    v_transit := null;
+    if (v_item ? 'transitToNext') and jsonb_typeof(v_item->'transitToNext') = 'object' then
+      v_transit := v_item->'transitToNext';
+      if (v_transit ? 'legs') and jsonb_typeof(v_transit->'legs') = 'array' and jsonb_array_length(v_transit->'legs') > 0 then
+        v_clean_legs := '[]'::jsonb;
+        v_leg_total_dur := 0;
+
+        for v_leg in
+          select value from jsonb_array_elements(v_transit->'legs')
+        loop
+          if v_leg is null or jsonb_typeof(v_leg) <> 'object' then
+            continue;
+          end if;
+
+          v_leg_id := nullif(btrim(coalesce(v_leg->>'id', '')), '');
+          if v_leg_id is null then
+            v_leg_id := 'leg-' || left(replace(gen_random_uuid()::text, '-', ''), 8);
+          end if;
+
+          v_leg_mode := case
+            when (v_leg->>'mode') in ('walk', 'transit', 'train', 'taxi', 'drive', 'bike', 'flight')
+            then v_leg->>'mode'
+            else 'transit'
+          end;
+
+          v_leg_dur := case
+            when jsonb_typeof(v_leg->'durationMinutes') = 'number' and (v_leg->>'durationMinutes')::numeric > 0
+            then greatest(1, round((v_leg->>'durationMinutes')::numeric)::int)
+            else 15
+          end;
+
+          v_leg_total_dur := v_leg_total_dur + v_leg_dur;
+
+          v_leg_obj := jsonb_build_object(
+            'id', v_leg_id,
+            'mode', v_leg_mode,
+            'fromName', coalesce(v_leg->>'fromName', ''),
+            'toName', coalesce(v_leg->>'toName', ''),
+            'durationMinutes', v_leg_dur
+          );
+
+          if jsonb_typeof(v_leg->'distanceMeters') = 'number' and (v_leg->>'distanceMeters')::numeric >= 0 then
+            v_leg_obj := v_leg_obj || jsonb_build_object('distanceMeters', round((v_leg->>'distanceMeters')::numeric)::int);
+          end if;
+          if nullif(btrim(coalesce(v_leg->>'note', '')), '') is not null then
+            v_leg_obj := v_leg_obj || jsonb_build_object('note', btrim(v_leg->>'note'));
+          end if;
+          if jsonb_typeof(v_leg->'fromLat') = 'number' and jsonb_typeof(v_leg->'fromLng') = 'number' then
+            v_leg_obj := v_leg_obj || jsonb_build_object('fromLat', (v_leg->>'fromLat')::numeric, 'fromLng', (v_leg->>'fromLng')::numeric);
+          end if;
+          if jsonb_typeof(v_leg->'toLat') = 'number' and jsonb_typeof(v_leg->'toLng') = 'number' then
+            v_leg_obj := v_leg_obj || jsonb_build_object('toLat', (v_leg->>'toLat')::numeric, 'toLng', (v_leg->>'toLng')::numeric);
+          end if;
+
+          v_clean_legs := v_clean_legs || jsonb_build_array(v_leg_obj);
+        end loop;
+
+        if jsonb_array_length(v_clean_legs) > 0 then
+          v_transit := v_transit || jsonb_build_object(
+            'legs', v_clean_legs,
+            'durationMinutes', greatest(1, v_leg_total_dur),
+            'isManualOverride', case
+              when jsonb_array_length(v_clean_legs) > 1 then true
+              when jsonb_typeof(v_transit->'isManualOverride') = 'boolean' then (v_transit->>'isManualOverride')::boolean
+              else false
+            end
+          );
+        end if;
+      end if;
+    end if;
+
     v_result := v_result || jsonb_build_array(
       jsonb_build_object(
         'id', v_place_id,
@@ -437,8 +523,12 @@ begin
           else false
         end
       ) || case
-        when (v_item ? 'transitToNext') and jsonb_typeof(v_item->'transitToNext') = 'object'
-        then jsonb_build_object('transitToNext', v_item->'transitToNext')
+        when v_parent_id is not null
+        then jsonb_build_object('parentId', v_parent_id)
+        else '{}'::jsonb
+      end || case
+        when v_transit is not null
+        then jsonb_build_object('transitToNext', v_transit)
         else '{}'::jsonb
       end
     );

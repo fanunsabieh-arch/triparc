@@ -22,6 +22,7 @@ import {
   PlaceItem,
 } from '../types/trip';
 import {
+  buildDayHierarchy,
   buildQuadraticBezierArc,
   getLineMidpointAndBearing,
   formatDuration,
@@ -76,6 +77,7 @@ function ensureRouteLayers(map: maplibregl.Map) {
       id: 'orbit-routes-casing',
       type: 'line',
       source: ROUTE_SOURCE_ID,
+      filter: ['!=', ['get', 'isSubRoute'], true],
       layout: {
         'line-cap': 'round',
         'line-join': 'round',
@@ -93,6 +95,7 @@ function ensureRouteLayers(map: maplibregl.Map) {
       id: 'orbit-routes-line',
       type: 'line',
       source: ROUTE_SOURCE_ID,
+      filter: ['!=', ['get', 'isSubRoute'], true],
       layout: {
         'line-cap': 'round',
         'line-join': 'round',
@@ -101,6 +104,25 @@ function ensureRouteLayers(map: maplibregl.Map) {
         'line-color': ['get', 'color'],
         'line-width': ['case', ['get', 'active'], 3.5, 2.2],
         'line-opacity': ['case', ['get', 'active'], 0.95, 0.22],
+      },
+    });
+  }
+
+  if (!map.getLayer('orbit-routes-sub')) {
+    map.addLayer({
+      id: 'orbit-routes-sub',
+      type: 'line',
+      source: ROUTE_SOURCE_ID,
+      filter: ['==', ['get', 'isSubRoute'], true],
+      layout: {
+        'line-cap': 'round',
+        'line-join': 'round',
+      },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': ['case', ['get', 'active'], 2.4, 1.5],
+        'line-dasharray': [2, 2],
+        'line-opacity': ['case', ['get', 'active'], 0.78, 0.16],
       },
     });
   }
@@ -138,11 +160,12 @@ interface GeoJSONFeature {
 
 interface MarkerMeta {
   place: PlaceItem;
-  kind: 'day-main' | 'day-planb' | 'wishlist';
+  kind: 'day-main' | 'day-child' | 'day-planb' | 'wishlist';
   dayId?: string;
   dayIndex?: number;
   dayColor?: string;
-  seqNumber?: number;
+  seqLabel?: string;
+  parentName?: string;
   active: boolean;
 }
 
@@ -250,7 +273,14 @@ export const MapCanvas: React.FC<{
     if (meta.kind === 'day-main') {
       tag.style.backgroundColor = `${meta.dayColor}18`;
       tag.style.color = meta.dayColor || '#4F46E5';
-      tag.textContent = `Day ${meta.dayIndex} · #${meta.seqNumber}`;
+      tag.textContent = `Day ${meta.dayIndex} · #${meta.seqLabel}`;
+    } else if (meta.kind === 'day-child') {
+      tag.style.backgroundColor = '#ffffff';
+      tag.style.color = meta.dayColor || '#4F46E5';
+      tag.style.border = `1.5px solid ${meta.dayColor || '#4F46E5'}`;
+      tag.textContent = meta.parentName
+        ? `Day ${meta.dayIndex} · #${meta.seqLabel}（属 ${meta.parentName}）`
+        : `Day ${meta.dayIndex} · #${meta.seqLabel}`;
     } else if (meta.kind === 'day-planb') {
       tag.style.backgroundColor = '#F1F5F9';
       tag.style.color = '#475569';
@@ -365,8 +395,10 @@ export const MapCanvas: React.FC<{
 
     currentTrip.days.forEach((day) => {
       const isActive = activeFilter === 'all' || activeFilter === day.id;
-      const mainItems = day.items.filter((item) => !item.isPlanB);
+      const hierarchy = buildDayHierarchy(day.items);
+      const mainItems = hierarchy.topLevelMain;
 
+      // Primary route arcs between top-level main stops
       for (let i = 0; i < mainItems.length - 1; i++) {
         const from = mainItems[i];
         const to = mainItems[i + 1];
@@ -405,6 +437,7 @@ export const MapCanvas: React.FC<{
             color: day.color,
             active: isActive,
             isRealRoute: Boolean(cachedRoute),
+            isSubRoute: false,
           },
           geometry: {
             type: 'LineString',
@@ -434,6 +467,41 @@ export const MapCanvas: React.FC<{
           inactiveArrowFeatures.push(arrowFeature);
         }
       }
+
+      // Dashed sub-route arcs connecting each parent -> child1 -> child2 ...
+      hierarchy.childrenByParent.forEach((kids, parentId) => {
+        const parent = mainItems.find((p) => p.id === parentId);
+        if (!parent || kids.length === 0) return;
+        const chain = [parent, ...kids];
+        for (let j = 0; j < chain.length - 1; j++) {
+          const a = chain[j];
+          const b = chain[j + 1];
+          const arc = buildQuadraticBezierArc(
+            [a.lng, a.lat],
+            [b.lng, b.lat],
+            20,
+            0.12
+          );
+          const subFeature: GeoJSONFeature = {
+            type: 'Feature',
+            properties: {
+              dayId: day.id,
+              color: day.color,
+              active: isActive,
+              isSubRoute: true,
+            },
+            geometry: {
+              type: 'LineString',
+              coordinates: arc.coordinates,
+            },
+          };
+          if (isActive) {
+            activeRouteFeatures.push(subFeature);
+          } else {
+            inactiveRouteFeatures.push(subFeature);
+          }
+        }
+      });
     });
 
     const routeSource = map.getSource(ROUTE_SOURCE_ID) as
@@ -640,7 +708,7 @@ export const MapCanvas: React.FC<{
 
     sortedDays.forEach((day) => {
       const isActive = selectedDayId === 'all' || selectedDayId === day.id;
-      let seq = 0;
+      const hierarchy = buildDayHierarchy(day.items);
       day.items.forEach((place) => {
         if (place.isPlanB) {
           desiredMetas.push({
@@ -652,14 +720,16 @@ export const MapCanvas: React.FC<{
             active: isActive,
           });
         } else {
-          seq += 1;
+          const parent = hierarchy.parentById.get(place.id);
+          const seqLabel = hierarchy.seqLabelById.get(place.id) ?? '';
           desiredMetas.push({
             place,
-            kind: 'day-main',
+            kind: parent ? 'day-child' : 'day-main',
             dayId: day.id,
             dayIndex: day.dayIndex,
             dayColor: day.color,
-            seqNumber: seq,
+            seqLabel,
+            parentName: parent?.name,
             active: isActive,
           });
         }
@@ -711,16 +781,21 @@ export const MapCanvas: React.FC<{
 
       // Style inner marker badge cleanly without touching MapLibre's outer .maplibregl-marker wrapper
       el.className = `orbit-marker ${isSelected ? 'orbit-marker-selected' : ''}`;
+      el.dataset.seqLabel = meta.seqLabel ?? '';
       el.title =
         meta.kind === 'day-main'
-          ? `Day ${meta.dayIndex} #${meta.seqNumber} ${place.name}`
-          : meta.kind === 'day-planb'
-            ? `Day ${meta.dayIndex} 备选 · ${place.name}`
-            : `待选池 · ${place.name}`;
+          ? `Day ${meta.dayIndex} #${meta.seqLabel} ${place.name}`
+          : meta.kind === 'day-child'
+            ? `Day ${meta.dayIndex} #${meta.seqLabel} ${place.name}${meta.parentName ? `（属 ${meta.parentName}）` : ''}`
+            : meta.kind === 'day-planb'
+              ? `Day ${meta.dayIndex} 备选 · ${place.name}`
+              : `待选池 · ${place.name}`;
 
       if (meta.kind === 'day-main') {
         const size = meta.active ? (isSelected ? 32 : 28) : 22;
         el.style.width = `${size}px`;
+        el.style.minWidth = '';
+        el.style.padding = '';
         el.style.height = `${size}px`;
         el.style.borderRadius = '9999px';
         el.style.backgroundColor = meta.dayColor || '#4F46E5';
@@ -732,11 +807,32 @@ export const MapCanvas: React.FC<{
         el.style.boxShadow = isSelected
           ? `0 0 0 4px ${meta.dayColor}40, 0 4px 12px rgba(15,23,42,0.32)`
           : '0 2px 8px rgba(15,23,42,0.28)';
-        wrapper.style.zIndex = isSelected ? '40' : meta.active ? '20' : '5';
-        el.textContent = String(meta.seqNumber);
+        wrapper.style.zIndex = isSelected ? '40' : meta.active ? '22' : '5';
+        el.textContent = meta.seqLabel || '';
+      } else if (meta.kind === 'day-child') {
+        const height = meta.active ? (isSelected ? 26 : 22) : 18;
+        el.style.width = 'auto';
+        el.style.minWidth = meta.active ? '32px' : '26px';
+        el.style.padding = '0 6px';
+        el.style.height = `${height}px`;
+        el.style.borderRadius = '9999px';
+        el.style.backgroundColor = '#ffffff';
+        el.style.color = meta.dayColor || '#4F46E5';
+        el.style.fontWeight = '700';
+        el.style.fontSize = meta.active ? '10.5px' : '9px';
+        el.style.whiteSpace = 'nowrap';
+        el.style.border = `2px solid ${meta.dayColor || '#4F46E5'}`;
+        el.style.opacity = meta.active ? '0.98' : '0.24';
+        el.style.boxShadow = isSelected
+          ? `0 0 0 4px ${meta.dayColor}38, 0 3px 10px rgba(15,23,42,0.25)`
+          : '0 2px 6px rgba(15,23,42,0.2)';
+        wrapper.style.zIndex = isSelected ? '38' : meta.active ? '18' : '4';
+        el.textContent = meta.seqLabel || '';
       } else if (meta.kind === 'day-planb') {
         const size = isSelected ? 29 : 25;
         el.style.width = `${size}px`;
+        el.style.minWidth = '';
+        el.style.padding = '';
         el.style.height = `${size}px`;
         el.style.borderRadius = '9999px';
         el.style.backgroundColor = 'rgba(255, 255, 255, 0.92)';
@@ -752,6 +848,8 @@ export const MapCanvas: React.FC<{
         const catColor = CATEGORY_META[place.category].color;
         const size = isSelected ? 20 : 15;
         el.style.width = `${size}px`;
+        el.style.minWidth = '';
+        el.style.padding = '';
         el.style.height = `${size}px`;
         el.style.borderRadius = '9999px';
         el.style.backgroundColor = catColor;

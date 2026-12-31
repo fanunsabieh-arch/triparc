@@ -13,11 +13,13 @@ import {
   createDefaultExchangeRates,
 } from '../types/trip';
 import {
+  buildDayHierarchy,
   convertToBaseCurrency,
   formatDistance,
   formatDuration,
   syncDayTransits,
 } from './geo';
+import { getTransitLegs } from './transitLegs';
 import { getGoogleMapsPlaceUrl } from './externalMaps';
 import { getPlaceNoteCards, normalizePlaceNoteFields } from './noteCards';
 import {
@@ -70,6 +72,10 @@ function sanitizePlace(raw: unknown): PlaceItem | null {
 
   return normalizePlaceNoteFields({
     id: typeof r.id === 'string' && r.id ? r.id : generateId('place'),
+    parentId:
+      typeof r.parentId === 'string' && r.parentId.trim()
+        ? r.parentId.trim()
+        : undefined,
     name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : '未命名地点',
     localName: typeof r.localName === 'string' ? r.localName : '',
     lat,
@@ -168,7 +174,10 @@ export function parseImportedTripJson(
     const wishlist = wishlistRaw
       .map((item) => sanitizePlace(item))
       .filter((item): item is PlaceItem => item !== null)
-      .map((item) => ({ ...item, isPlanB: false }));
+      .map((item) => {
+        const { parentId: _p, ...rest } = item;
+        return { ...rest, isPlanB: false };
+      });
 
     const trip: Trip = {
       id:
@@ -228,18 +237,19 @@ export function generateTripMarkdown(trip: Trip): string {
   lines.push('');
 
   trip.days.forEach((day) => {
-    const mainItems = day.items.filter((i) => !i.isPlanB);
-    const planBItems = day.items.filter((i) => i.isPlanB);
+    const hierarchy = buildDayHierarchy(day.items);
+    const nonPlanB = day.items.filter((i) => !i.isPlanB);
+    const planBItems = hierarchy.planBItems;
 
-    const stayTotal = mainItems.reduce((s, p) => s + (p.stayMinutes || 0), 0);
-    const transitTotal = mainItems.reduce(
-      (s, p, idx) =>
-        idx < mainItems.length - 1
+    const stayTotal = nonPlanB.reduce((s, p) => s + (p.stayMinutes || 0), 0);
+    const transitTotal = nonPlanB.reduce(
+      (s, p) =>
+        hierarchy.nextTargetById.has(p.id)
           ? s + (p.transitToNext?.durationMinutes ?? 0)
           : s,
       0
     );
-    const dayBudget = mainItems.reduce(
+    const dayBudget = nonPlanB.reduce(
       (s, p) =>
         s + convertToBaseCurrency(p.cost, p.currency, trip.exchangeRates),
       0
@@ -257,11 +267,12 @@ export function generateTripMarkdown(trip: Trip): string {
     );
     lines.push('');
 
-    if (mainItems.length === 0) {
+    if (nonPlanB.length === 0) {
       lines.push('_当日暂未安排主行程站点。_');
       lines.push('');
     } else {
-      mainItems.forEach((place, idx) => {
+      const renderPlaceBlock = (place: PlaceItem, isChild: boolean) => {
+        const seqLabel = hierarchy.seqLabelById.get(place.id) || '';
         const cat = CATEGORY_META[place.category].label;
         const booking =
           place.bookingStatus !== 'none'
@@ -273,7 +284,7 @@ export function generateTripMarkdown(trip: Trip): string {
             : '';
 
         lines.push(
-          `### ${idx + 1}. ${place.name}（${cat}）${booking}`
+          `${isChild ? '####' : '###'} ${seqLabel}. ${place.name}（${cat}）${booking}`
         );
         if (place.localName) {
           lines.push(`- **当地原名**：\`${place.localName}\``);
@@ -299,7 +310,9 @@ export function generateTripMarkdown(trip: Trip): string {
             lines.push(`- **备注卡片**（${placeCards.length} 张）：`);
             placeCards.forEach((card) => {
               const kindLabel = NOTE_CARD_KIND_META[card.kind].shortLabel;
-              const titlePart = card.title.trim() ? `**${card.title.trim()}**` : '';
+              const titlePart = card.title.trim()
+                ? `**${card.title.trim()}**`
+                : '';
               if (
                 card.kind === 'shopping' &&
                 Array.isArray(card.items) &&
@@ -331,10 +344,24 @@ export function generateTripMarkdown(trip: Trip): string {
         if (place.externalUrl) {
           lines.push(`- **攻略/订票**：${place.externalUrl}`);
         }
+      };
 
-        if (idx < mainItems.length - 1 && place.transitToNext) {
-          const t = place.transitToNext;
-          lines.push('');
+      const renderTransitBlock = (place: PlaceItem) => {
+        const nextInfo = hierarchy.nextTargetById.get(place.id);
+        if (!nextInfo || !place.transitToNext) return;
+        const t = place.transitToNext;
+        const legs = getTransitLegs(t, place, nextInfo.target);
+        lines.push('');
+        if (legs.length > 1) {
+          lines.push(
+            `> ↓ **联程交通（${legs.length}段 · 共 ${formatDuration(t.durationMinutes)}）**：`
+          );
+          legs.forEach((leg, i) => {
+            lines.push(
+              `> ${i + 1}. **${TRANSIT_MODE_META[leg.mode].shortLabel}** ${leg.fromName} → ${leg.toName}（${formatDuration(leg.durationMinutes)}${leg.note ? ` · ${leg.note}` : ''}）`
+            );
+          });
+        } else {
           lines.push(
             `> ↓ **${TRANSIT_MODE_META[t.mode].label}** · 约 ${formatDistance(
               t.distanceMeters
@@ -343,6 +370,20 @@ export function generateTripMarkdown(trip: Trip): string {
             }`
           );
         }
+      };
+
+      hierarchy.topLevelMain.forEach((place) => {
+        renderPlaceBlock(place, false);
+        const kids = hierarchy.childrenByParent.get(place.id) ?? [];
+        if (kids.length > 0) {
+          lines.push('');
+          kids.forEach((kid) => {
+            renderPlaceBlock(kid, true);
+            renderTransitBlock(kid);
+            lines.push('');
+          });
+        }
+        renderTransitBlock(place);
         lines.push('');
       });
     }

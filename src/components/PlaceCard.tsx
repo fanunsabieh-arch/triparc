@@ -13,6 +13,7 @@ import {
   Layers,
   ArrowUpCircle,
   ChevronRight,
+  ChevronDown,
   Landmark,
   Utensils,
   BedDouble,
@@ -20,6 +21,10 @@ import {
   TrainFront,
   MapPin,
   ShoppingCart,
+  FolderTree,
+  CornerUpLeft,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { useActiveTrip, useTripStore } from '../store/useTripStore';
 import {
@@ -58,8 +63,20 @@ interface PlaceCardProps {
   variant: 'day' | 'wishlist';
   dayColor?: string;
   seqNumber?: number;
+  seqLabel?: string;
   quickAddDay?: DayPlan;
   isOverlay?: boolean;
+  /** Parent nesting metadata */
+  nestedChildrenCount?: number;
+  childrenTotalStayMinutes?: number;
+  childrenExpanded?: boolean;
+  onToggleChildren?: () => void;
+  /** Child nesting metadata */
+  isChild?: boolean;
+  onPromoteFromParent?: () => void;
+  onMoveChildOffset?: (delta: -1 | 1) => void;
+  canMoveChildUp?: boolean;
+  canMoveChildDown?: boolean;
 }
 
 export const PlaceCard: React.FC<PlaceCardProps> = ({
@@ -68,8 +85,18 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   variant,
   dayColor = '#4F46E5',
   seqNumber,
+  seqLabel,
   quickAddDay,
   isOverlay = false,
+  nestedChildrenCount = 0,
+  childrenTotalStayMinutes = 0,
+  childrenExpanded = true,
+  onToggleChildren,
+  isChild = false,
+  onPromoteFromParent,
+  onMoveChildOffset,
+  canMoveChildUp = false,
+  canMoveChildDown = false,
 }) => {
   const trip = useActiveTrip();
 
@@ -126,6 +153,8 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
     cardRef.current = node;
   };
 
+  const displaySeq =
+    seqLabel ?? (seqNumber !== undefined ? String(seqNumber) : undefined);
   const isSelected = selectedPlaceId === place.id;
   const cat = CATEGORY_META[place.category];
   const CategoryIcon = CATEGORY_ICONS[place.category];
@@ -138,12 +167,16 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
     trip.exchangeRates
   );
   const noteSummary = getPlaceNoteSummary(place);
+  const hasChildren = nestedChildrenCount > 0;
+  const combinedStayMinutes = place.stayMinutes + childrenTotalStayMinutes;
 
   return (
     <div
       ref={setCombinedRef}
       style={style}
       data-place-card-id={place.id}
+      data-is-child={isChild ? 'true' : 'false'}
+      data-seq-label={displaySeq ?? ''}
       onClick={() => {
         if (!isOverlay) openPlaceDetail(place.id);
       }}
@@ -156,12 +189,20 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               ? isSelected
                 ? 'bg-slate-50 border-dashed border-indigo-400 ring-2 ring-indigo-500/15 shadow-xs'
                 : 'bg-slate-50/80 border-dashed border-slate-300 hover:border-slate-400'
-              : isSelected
-                ? 'bg-white border-indigo-400 ring-2 ring-indigo-500/15 shadow-sm'
-                : 'bg-white border-slate-200/90 hover:border-slate-300 hover:shadow-xs'
+              : isChild
+                ? isSelected
+                  ? 'bg-indigo-50/40 border-indigo-400 ring-2 ring-indigo-500/15 shadow-xs'
+                  : 'bg-slate-50/75 border-slate-200/85 hover:bg-white hover:border-slate-300'
+                : isSelected
+                  ? 'bg-white border-indigo-400 ring-2 ring-indigo-500/15 shadow-sm'
+                  : 'bg-white border-slate-200/90 hover:border-slate-300 hover:shadow-xs'
       } ${flashing ? 'card-highlight-flash' : ''}`}
     >
-      <div className="flex items-start gap-2 p-2 sm:p-2.5">
+      <div
+        className={`flex items-start gap-2 ${
+          isChild ? 'p-1.5 sm:p-2' : 'p-2 sm:p-2.5'
+        }`}
+      >
         {/* Drag Handle + Sequence/PlanB/Category Marker */}
         <div className="flex items-center gap-1 pt-0.5 shrink-0">
           <button
@@ -188,12 +229,25 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               >
                 B
               </span>
+            ) : isChild ? (
+              <span
+                data-testid={`place-seq-badge-${place.id}`}
+                className="min-w-[30px] h-5 px-1.5 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 bg-white tabular-nums"
+                style={{
+                  border: `1.5px solid ${dayColor}`,
+                  color: dayColor,
+                }}
+                title={`子地点 #${displaySeq}`}
+              >
+                {displaySeq}
+              </span>
             ) : (
               <span
+                data-testid={`place-seq-badge-${place.id}`}
                 className="w-6 h-6 rounded-full text-[11px] font-bold text-white flex items-center justify-center shrink-0 shadow-xs tabular-nums"
                 style={{ backgroundColor: dayColor }}
               >
-                {seqNumber}
+                {displaySeq}
               </span>
             )
           ) : (
@@ -211,7 +265,9 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <h4
-                  className={`text-[13px] font-semibold leading-snug truncate ${
+                  className={`${
+                    isChild ? 'text-[12.5px]' : 'text-[13px]'
+                  } font-semibold leading-snug truncate ${
                     place.isPlanB && variant === 'day'
                       ? 'text-slate-600'
                       : 'text-slate-900'
@@ -257,7 +313,44 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                 </button>
               )}
 
-              {variant === 'day' && (
+              {/* Child-specific controls: sibling reorder + promote out */}
+              {isChild && onMoveChildOffset && (
+                <>
+                  <button
+                    type="button"
+                    disabled={!canMoveChildUp}
+                    onClick={() => onMoveChildOffset(-1)}
+                    title="子地点上移"
+                    className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-25 transition cursor-pointer"
+                  >
+                    <ArrowUp className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canMoveChildDown}
+                    onClick={() => onMoveChildOffset(1)}
+                    title="子地点下移"
+                    className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-25 transition cursor-pointer"
+                  >
+                    <ArrowDown className="w-3 h-3" />
+                  </button>
+                </>
+              )}
+
+              {isChild && onPromoteFromParent && (
+                <button
+                  type="button"
+                  data-testid={`promote-child-${place.id}`}
+                  onClick={onPromoteFromParent}
+                  title="移出为独立地点"
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg text-[10px] font-medium text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 transition cursor-pointer"
+                >
+                  <CornerUpLeft className="w-3 h-3" />
+                  <span className="hidden sm:inline">移出</span>
+                </button>
+              )}
+
+              {variant === 'day' && !isChild && (
                 <button
                   type="button"
                   onClick={() => togglePlanB(place.id)}
@@ -306,6 +399,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
 
               <button
                 type="button"
+                data-testid={`delete-place-${place.id}`}
                 onClick={() => deletePlace(place.id)}
                 title="删除地点"
                 className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
@@ -317,10 +411,49 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
 
           {/* Metadata Badges Row */}
           <div className="mt-1 sm:mt-1.5 flex items-center gap-2 flex-wrap text-[11px] text-slate-500">
-            <span className="inline-flex items-center gap-1 tabular-nums">
-              <Clock className="w-3 h-3 text-slate-400" />
-              {formatDuration(place.stayMinutes)}
-            </span>
+            {hasChildren ? (
+              <span
+                data-testid={`parent-stay-rollup-${place.id}`}
+                className="inline-flex items-center gap-1 tabular-nums text-indigo-700 font-medium"
+                title={`自身停留 ${formatDuration(place.stayMinutes)} + ${nestedChildrenCount} 个子地点共 ${formatDuration(childrenTotalStayMinutes)}`}
+              >
+                <Clock className="w-3 h-3 text-indigo-500 shrink-0" />
+                <span>总 {formatDuration(combinedStayMinutes)}</span>
+                <span className="text-[10px] font-normal text-slate-400">
+                  (自身 {formatDuration(place.stayMinutes)} + 子地点{' '}
+                  {formatDuration(childrenTotalStayMinutes)})
+                </span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 tabular-nums">
+                <Clock className="w-3 h-3 text-slate-400" />
+                {formatDuration(place.stayMinutes)}
+              </span>
+            )}
+
+            {hasChildren && onToggleChildren && (
+              <button
+                type="button"
+                data-testid={`toggle-children-${place.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleChildren();
+                }}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-[10.5px] font-semibold transition cursor-pointer"
+              >
+                <FolderTree className="w-3 h-3" />
+                <span>
+                  {childrenExpanded
+                    ? `${nestedChildrenCount} 个子地点`
+                    : `展开 ${nestedChildrenCount} 个子地点`}
+                </span>
+                {childrenExpanded ? (
+                  <ChevronDown className="w-3 h-3" />
+                ) : (
+                  <ChevronRight className="w-3 h-3" />
+                )}
+              </button>
+            )}
 
             {place.bookingStatus !== 'none' && (
               <span
@@ -349,7 +482,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             )}
           </div>
 
-          {/* Opening hours + Compact Note Summary Pill (TriLex Excerpt style: click opens full-screen PlaceDetailPage) */}
+          {/* Opening hours + Compact Note Summary Pill */}
           {(place.openingHoursNote || noteSummary.totalCards > 0) && (
             <div className="mt-1.5 space-y-1 text-[11px] text-slate-500">
               {place.openingHoursNote && (
@@ -367,7 +500,8 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                   <div className="flex items-center gap-1.5 min-w-0 flex-1">
                     <span
                       className={`shrink-0 ${
-                        NOTE_CARD_KIND_META[noteSummary.firstCard.kind].iconClass
+                        NOTE_CARD_KIND_META[noteSummary.firstCard.kind]
+                          .iconClass
                       }`}
                     >
                       <NoteCardKindIcon

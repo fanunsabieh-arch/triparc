@@ -1,4 +1,9 @@
-import { PlaceItem, TransitMode, TRANSIT_MODE_META } from '../types/trip';
+import {
+  PlaceItem,
+  TransitLeg,
+  TransitMode,
+  TRANSIT_MODE_META,
+} from '../types/trip';
 
 const WEB_MERCATOR_HALF_CIRCUMFERENCE = 20037508.34;
 
@@ -27,6 +32,13 @@ function sanitizeNaverSegmentName(
   return raw.replace(/[,/]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function sanitizeRawNaverName(rawName: string): string {
+  return (rawName || 'Location')
+    .replace(/[,/]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function getGoogleMapsPlaceUrl(lat: number, lng: number): string {
   return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
 }
@@ -49,8 +61,7 @@ export function getNaverMapSearchUrl(
 
 /**
  * Build a verified Naver Map web route URL (`https://map.naver.com/p/directions/...`)
- * using EPSG:3857 coordinates, place names, and travel mode (`walk` | `transit` | `car`).
- * Works across desktop & mobile browsers (and offers native app open on mobile).
+ * using EPSG:3857 coordinates, place names, and travel mode (`walk` | `transit` | `car` | `bicycle`).
  * Falls back to destination search if coordinates are missing/invalid.
  */
 export function getNaverMapDirectionsUrl(
@@ -71,8 +82,7 @@ export function getNaverMapDirectionsUrl(
   const end = wgs84ToWebMercator(to.lat, to.lng);
   const startName = encodeURIComponent(sanitizeNaverSegmentName(from));
   const endName = encodeURIComponent(sanitizeNaverSegmentName(to));
-  const naverMode =
-    mode === 'walk' ? 'walk' : mode === 'drive' ? 'car' : 'transit';
+  const naverMode = TRANSIT_MODE_META[mode]?.naverMode || 'transit';
 
   return `https://map.naver.com/p/directions/${start.x.toFixed(2)},${start.y.toFixed(2)},${startName},,/${end.x.toFixed(2)},${end.y.toFixed(2)},${endName},,/-/${naverMode}`;
 }
@@ -85,8 +95,8 @@ export function getNaverMapAppDirectionsUrl(
   to: Pick<PlaceItem, 'lat' | 'lng' | 'name' | 'localName'>,
   mode: TransitMode = 'transit'
 ): string {
-  const appMode =
-    mode === 'walk' ? 'walk' : mode === 'drive' ? 'car' : 'public';
+  const naverMode = TRANSIT_MODE_META[mode]?.naverMode || 'transit';
+  const appMode = naverMode === 'transit' ? 'public' : naverMode;
   const params = new URLSearchParams({
     slat: String(from.lat),
     slng: String(from.lng),
@@ -112,6 +122,138 @@ export function getAppleMapsDirectionsUrl(
   to: Pick<PlaceItem, 'lat' | 'lng'>,
   mode: TransitMode = 'transit'
 ): string {
-  const dirflg = mode === 'walk' ? 'w' : mode === 'drive' ? 'd' : 'r';
+  const dirflg = TRANSIT_MODE_META[mode]?.appleDirflg || 'r';
   return `https://maps.apple.com/?saddr=${from.lat},${from.lng}&daddr=${to.lat},${to.lng}&dirflg=${dirflg}`;
+}
+
+// =============================================================================
+// Per-Leg Navigation URLs (supports both exact coordinates AND station/waypoint names!)
+// =============================================================================
+
+function resolveLegEndpoint(
+  legName: string,
+  explicitLat: number | undefined,
+  explicitLng: number | undefined,
+  anchorPlace: Pick<PlaceItem, 'name' | 'localName' | 'lat' | 'lng'> | null
+): {
+  label: string;
+  queryForMap: string;
+  lat?: number;
+  lng?: number;
+} {
+  const trimmed = legName.trim();
+
+  if (
+    typeof explicitLat === 'number' &&
+    Number.isFinite(explicitLat) &&
+    typeof explicitLng === 'number' &&
+    Number.isFinite(explicitLng)
+  ) {
+    return {
+      label: trimmed || `${explicitLat.toFixed(4)},${explicitLng.toFixed(4)}`,
+      queryForMap: `${explicitLat},${explicitLng}`,
+      lat: explicitLat,
+      lng: explicitLng,
+    };
+  }
+
+  // If endpoint matches the segment's anchor place (or name omitted), use exact anchor coordinates!
+  if (
+    anchorPlace &&
+    (!trimmed ||
+      trimmed === anchorPlace.name.trim() ||
+      (anchorPlace.localName && trimmed === anchorPlace.localName.trim()))
+  ) {
+    return {
+      label: sanitizeNaverSegmentName(anchorPlace),
+      queryForMap: `${anchorPlace.lat},${anchorPlace.lng}`,
+      lat: anchorPlace.lat,
+      lng: anchorPlace.lng,
+    };
+  }
+
+  // Otherwise use the custom transfer station / waypoint name
+  return {
+    label: trimmed || anchorPlace?.name || 'Location',
+    queryForMap: trimmed || anchorPlace?.localName || anchorPlace?.name || '',
+  };
+}
+
+export function getLegNavigationUrls(
+  leg: TransitLeg,
+  legIndex: number,
+  totalLegs: number,
+  fromPlace: Pick<PlaceItem, 'name' | 'localName' | 'lat' | 'lng'>,
+  toPlace: Pick<PlaceItem, 'name' | 'localName' | 'lat' | 'lng'>
+): {
+  google: string;
+  naver: string;
+  apple: string;
+} {
+  const start = resolveLegEndpoint(
+    leg.fromName,
+    leg.fromLat,
+    leg.fromLng,
+    legIndex === 0 ? fromPlace : null
+  );
+  const end = resolveLegEndpoint(
+    leg.toName,
+    leg.toLat,
+    leg.toLng,
+    legIndex === totalLegs - 1 ? toPlace : null
+  );
+
+  const meta = TRANSIT_MODE_META[leg.mode] ?? TRANSIT_MODE_META.transit;
+
+  const google = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(
+    start.queryForMap
+  )}&destination=${encodeURIComponent(end.queryForMap)}&travelmode=${
+    meta.gmapsMode
+  }`;
+
+  const apple = `https://maps.apple.com/?saddr=${encodeURIComponent(
+    start.queryForMap
+  )}&daddr=${encodeURIComponent(end.queryForMap)}&dirflg=${meta.appleDirflg}`;
+
+  // Naver Map: when both endpoints have coordinates, build full EPSG:3857 directions URL;
+  // when an intermediate station only has a name, still open Naver Map directions/search cleanly with that segment's endpoints.
+  let naver: string;
+  if (
+    start.lat !== undefined &&
+    start.lng !== undefined &&
+    end.lat !== undefined &&
+    end.lng !== undefined
+  ) {
+    const sMerc = wgs84ToWebMercator(start.lat, start.lng);
+    const eMerc = wgs84ToWebMercator(end.lat, end.lng);
+    naver = `https://map.naver.com/p/directions/${sMerc.x.toFixed(2)},${sMerc.y.toFixed(
+      2
+    )},${encodeURIComponent(sanitizeRawNaverName(start.label))},,/${eMerc.x.toFixed(
+      2
+    )},${eMerc.y.toFixed(2)},${encodeURIComponent(
+      sanitizeRawNaverName(end.label)
+    )},,/-/${meta.naverMode}`;
+  } else {
+    const sPart =
+      start.lat !== undefined && start.lng !== undefined
+        ? (() => {
+            const m = wgs84ToWebMercator(start.lat, start.lng);
+            return `${m.x.toFixed(2)},${m.y.toFixed(2)},${encodeURIComponent(
+              sanitizeRawNaverName(start.label)
+            )},,`;
+          })()
+        : `,,${encodeURIComponent(sanitizeRawNaverName(start.label))},,`;
+    const ePart =
+      end.lat !== undefined && end.lng !== undefined
+        ? (() => {
+            const m = wgs84ToWebMercator(end.lat, end.lng);
+            return `${m.x.toFixed(2)},${m.y.toFixed(2)},${encodeURIComponent(
+              sanitizeRawNaverName(end.label)
+            )},,`;
+          })()
+        : `,,${encodeURIComponent(sanitizeRawNaverName(end.label))},,`;
+    naver = `https://map.naver.com/p/directions/${sPart}/${ePart}/-/${meta.naverMode}`;
+  }
+
+  return { google, naver, apple };
 }
