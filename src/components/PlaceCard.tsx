@@ -12,8 +12,7 @@ import {
   CalendarClock,
   Layers,
   ArrowUpCircle,
-  ChevronDown,
-  ChevronUp,
+  ChevronRight,
   Landmark,
   Utensils,
   BedDouble,
@@ -39,7 +38,7 @@ import {
   getGoogleMapsPlaceUrl,
   getNaverMapSearchUrl,
 } from '../utils/externalMaps';
-import { NoteCardKindIcon, NoteCardsInlineList } from './NoteCardsSection';
+import { NoteCardKindIcon } from './NoteCardsSection';
 
 const CATEGORY_ICONS: Record<
   PlaceCategory,
@@ -73,20 +72,18 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   isOverlay = false,
 }) => {
   const trip = useActiveTrip();
-  const sharedPreviewTrip = useTripStore((s) => s.sharedPreviewTrip);
 
   const selectedPlaceId = useTripStore((s) => s.selectedPlaceId);
   const scrollToPlaceRequest = useTripStore((s) => s.scrollToPlaceRequest);
   const selectPlaceFromList = useTripStore((s) => s.selectPlaceFromList);
+  const openPlaceDetail = useTripStore((s) => s.openPlaceDetail);
   const openPlaceDrawer = useTripStore((s) => s.openPlaceDrawer);
-  const updatePlace = useTripStore((s) => s.updatePlace);
   const deletePlace = useTripStore((s) => s.deletePlace);
   const togglePlanB = useTripStore((s) => s.togglePlanB);
   const moveWishlistToDay = useTripStore((s) => s.moveWishlistToDay);
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [flashing, setFlashing] = useState(false);
-  const [notesExpanded, setNotesExpanded] = useState(false);
 
   const {
     attributes,
@@ -142,28 +139,15 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   );
   const noteSummary = getPlaceNoteSummary(place);
 
-  const handleToggleShoppingDone = (cardId: string) => {
-    if (sharedPreviewTrip) return;
-    const nextCards = noteSummary.cards.map((c) =>
-      c.id === cardId && c.kind === 'shopping' ? { ...c, done: !c.done } : c
-    );
-    updatePlace(place.id, { noteCards: nextCards });
-  };
-
   return (
     <div
       ref={setCombinedRef}
       style={style}
       data-place-card-id={place.id}
       onClick={() => {
-        if (!isOverlay) selectPlaceFromList(place.id);
+        if (!isOverlay) openPlaceDetail(place.id);
       }}
-      onDoubleClick={(e) => {
-        if (isOverlay) return;
-        e.stopPropagation();
-        openPlaceDrawer(place.id);
-      }}
-      className={`group relative rounded-xl border transition-all select-none ${
+      className={`group relative rounded-xl border transition-all select-none cursor-pointer ${
         isOverlay
           ? 'bg-white border-indigo-400 shadow-2xl ring-2 ring-indigo-500/20 rotate-[0.5deg]'
           : isDragging
@@ -304,8 +288,17 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
 
               <button
                 type="button"
+                onClick={() => selectPlaceFromList(place.id)}
+                title="在地图上定位该地点"
+                className="p-1 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition cursor-pointer"
+              >
+                <MapPin className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => openPlaceDrawer(place.id)}
-                title="编辑地点详情"
+                title="快速编辑地点基础信息"
                 className="p-1 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition cursor-pointer"
               >
                 <Pencil className="w-3.5 h-3.5" />
@@ -356,7 +349,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
             )}
           </div>
 
-          {/* Opening hours + Collapsed Note Cards Summary / Expanded Cards (applies to BOTH day & wishlist!) */}
+          {/* Opening hours + Compact Note Summary Pill (TriLex Excerpt style: click opens full-screen PlaceDetailPage) */}
           {(place.openingHoursNote || noteSummary.totalCards > 0) && (
             <div className="mt-1.5 space-y-1 text-[11px] text-slate-500">
               {place.openingHoursNote && (
@@ -367,75 +360,50 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
               )}
 
               {noteSummary.totalCards > 0 && noteSummary.firstCard && (
-                <div>
-                  <button
-                    type="button"
-                    data-testid="place-note-summary"
-                    aria-expanded={notesExpanded}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setNotesExpanded((v) => !v);
-                    }}
-                    className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border text-left transition cursor-pointer ${
-                      notesExpanded
-                        ? 'bg-indigo-50/70 border-indigo-200 text-indigo-900'
-                        : 'bg-slate-50/90 hover:bg-slate-100/90 border-slate-200/80 text-slate-600'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <div
+                  data-testid="place-note-summary"
+                  className="w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border bg-slate-50/90 group-hover:bg-indigo-50/50 border-slate-200/80 group-hover:border-indigo-200/80 text-slate-600 transition"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    <span
+                      className={`shrink-0 ${
+                        NOTE_CARD_KIND_META[noteSummary.firstCard.kind].iconClass
+                      }`}
+                    >
+                      <NoteCardKindIcon
+                        kind={noteSummary.firstCard.kind}
+                        className="w-3 h-3"
+                      />
+                    </span>
+                    <span className="truncate text-[11px] leading-snug">
+                      {noteSummary.firstCard.title.trim()
+                        ? `${noteSummary.firstCard.title.trim()} · ${noteSummary.firstLine}`
+                        : noteSummary.firstLine}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {noteSummary.shoppingTotal > 0 && (
                       <span
-                        className={`shrink-0 ${
-                          NOTE_CARD_KIND_META[noteSummary.firstCard.kind].iconClass
+                        data-testid="place-shopping-badge"
+                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium tabular-nums ${
+                          noteSummary.shoppingDone === noteSummary.shoppingTotal
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-pink-100/80 text-pink-700'
                         }`}
                       >
-                        <NoteCardKindIcon
-                          kind={noteSummary.firstCard.kind}
-                          className="w-3 h-3"
-                        />
+                        <ShoppingCart className="w-2.5 h-2.5" />
+                        {noteSummary.shoppingDone}/{noteSummary.shoppingTotal}
                       </span>
-                      <span className="truncate text-[11px] leading-snug">
-                        {noteSummary.firstCard.title.trim()
-                          ? `${noteSummary.firstCard.title.trim()} · ${noteSummary.firstLine}`
-                          : noteSummary.firstLine}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      {noteSummary.shoppingTotal > 0 && (
-                        <span
-                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium tabular-nums ${
-                            noteSummary.shoppingDone === noteSummary.shoppingTotal
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : 'bg-pink-100/80 text-pink-700'
-                          }`}
-                        >
-                          <ShoppingCart className="w-2.5 h-2.5" />
-                          {noteSummary.shoppingDone}/{noteSummary.shoppingTotal}
-                        </span>
-                      )}
-                      <span
-                        data-testid="place-note-count-badge"
-                        className="px-1.5 py-0.2 rounded bg-white border border-slate-200/80 text-[10px] font-semibold text-slate-600 tabular-nums"
-                      >
-                        {noteSummary.totalCards} 张备注
-                      </span>
-                      {notesExpanded ? (
-                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                      )}
-                    </div>
-                  </button>
-
-                  {notesExpanded && (
-                    <NoteCardsInlineList
-                      cards={noteSummary.cards}
-                      readOnly={Boolean(sharedPreviewTrip)}
-                      onToggleShoppingDone={handleToggleShoppingDone}
-                      onOpenEditor={() => openPlaceDrawer(place.id)}
-                      onCollapse={() => setNotesExpanded(false)}
-                    />
-                  )}
+                    )}
+                    <span
+                      data-testid="place-note-count-badge"
+                      className="px-1.5 py-0.2 rounded bg-white border border-slate-200/80 text-[10px] font-semibold text-slate-600 tabular-nums"
+                    >
+                      {noteSummary.totalCards} 张备注
+                    </span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-500 transition" />
+                  </div>
                 </div>
               )}
             </div>

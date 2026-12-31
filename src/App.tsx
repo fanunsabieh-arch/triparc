@@ -8,6 +8,7 @@ import { ResizableSplitLayout } from './components/ResizableSplitLayout';
 import { MobileAppShell } from './components/MobileAppShell';
 import { MapCanvas } from './components/MapCanvas';
 import { Workspace } from './components/Workspace';
+import { PlaceDetailPage } from './components/PlaceDetailPage';
 import { PlaceDetailDrawer } from './components/PlaceDetailDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { ExportModal } from './components/ExportModal';
@@ -115,6 +116,7 @@ export default function App() {
           />
         )}
 
+        <PlaceDetailPage />
         <PlaceDetailDrawer />
         <SettingsModal
           open={settingsOpen}

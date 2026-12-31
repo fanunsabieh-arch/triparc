@@ -209,6 +209,7 @@ interface TripStoreState {
   sharedPreviewTrip: Trip | null;
   selectedDayId: string; // 'all' or DayPlan.id
   selectedPlaceId: string | null;
+  viewingPlaceId: string | null;
   editingPlaceId: string | null;
   isPickingOnMap: boolean;
   pendingMapPick: { lat: number; lng: number } | null;
@@ -324,6 +325,7 @@ interface TripStoreState {
   selectPlaceFromList: (placeId: string) => void;
   selectPlaceFromMap: (placeId: string) => void;
   clearSelection: () => void;
+  openPlaceDetail: (placeId: string | null) => void;
   openPlaceDrawer: (placeId: string | null) => void;
   setIsPickingOnMap: (picking: boolean) => void;
   setPendingMapPick: (coords: { lat: number; lng: number } | null) => void;
@@ -413,6 +415,7 @@ export const useTripStore = create<TripStoreState>()(
       sharedPreviewTrip: null,
       selectedDayId: 'all',
       selectedPlaceId: null,
+      viewingPlaceId: null,
       editingPlaceId: null,
       isPickingOnMap: false,
       pendingMapPick: null,
@@ -615,6 +618,7 @@ export const useTripStore = create<TripStoreState>()(
           sharedPreviewTrip: normalizeTripRecord(trip),
           selectedDayId: 'all',
           selectedPlaceId: null,
+          viewingPlaceId: null,
           editingPlaceId: null,
           isPickingOnMap: false,
           pendingMapPick: null,
@@ -646,6 +650,7 @@ export const useTripStore = create<TripStoreState>()(
             sharedPreviewTrip: null,
             selectedDayId: 'all',
             selectedPlaceId: null,
+            viewingPlaceId: null,
             fitBoundsNonce: state.fitBoundsNonce + 1,
             toast: {
               text: `已保存「${cloned.title}」到我的行程，现在可以自由编辑啦`,
@@ -660,6 +665,7 @@ export const useTripStore = create<TripStoreState>()(
           sharedPreviewTrip: null,
           selectedDayId: 'all',
           selectedPlaceId: null,
+          viewingPlaceId: null,
           editingPlaceId: null,
           fitBoundsNonce: state.fitBoundsNonce + 1,
           toast: {
@@ -676,6 +682,7 @@ export const useTripStore = create<TripStoreState>()(
             activeTripId: tripId,
             selectedDayId: 'all',
             selectedPlaceId: null,
+            viewingPlaceId: null,
             editingPlaceId: null,
             isPickingOnMap: false,
             pendingMapPick: null,
@@ -1227,6 +1234,8 @@ export const useTripStore = create<TripStoreState>()(
           })),
           selectedPlaceId:
             state.selectedPlaceId === placeId ? null : state.selectedPlaceId,
+          viewingPlaceId:
+            state.viewingPlaceId === placeId ? null : state.viewingPlaceId,
           editingPlaceId:
             state.editingPlaceId === placeId ? null : state.editingPlaceId,
           toast: { text: '已移除该地点', type: 'info', nonce: Date.now() },
@@ -1525,6 +1534,11 @@ export const useTripStore = create<TripStoreState>()(
         }),
 
       clearSelection: () => set({ selectedPlaceId: null }),
+      openPlaceDetail: (placeId) =>
+        set((state) => ({
+          viewingPlaceId: placeId,
+          selectedPlaceId: placeId ?? state.selectedPlaceId,
+        })),
       openPlaceDrawer: (placeId) => set({ editingPlaceId: placeId }),
       setIsPickingOnMap: (picking) =>
         set({ isPickingOnMap: picking, pendingMapPick: null }),
@@ -1537,7 +1551,7 @@ export const useTripStore = create<TripStoreState>()(
     }),
     {
       name: 'triparc-storage',
-      version: 3,
+      version: 4,
       migrate: (persistedState: unknown) => {
         if (!persistedState || typeof persistedState !== 'object') {
           return persistedState as TripStoreState;
@@ -1568,13 +1582,17 @@ export const useTripStore = create<TripStoreState>()(
       },
       onRehydrateStorage: () => (state) => {
         if (!state) return;
+        const placeNeedsNorm = (p: PlaceItem) =>
+          !p.id ||
+          !Array.isArray(p.noteCards) ||
+          p.noteCards.some(
+            (c) => c.kind === 'shopping' && !Array.isArray(c.items)
+          );
         const needsNorm = state.trips.some(
           (t) =>
             !isValidUuid(t.id) ||
-            t.days.some((d) =>
-              d.items.some((p) => !p.id || !Array.isArray(p.noteCards))
-            ) ||
-            t.wishlist.some((p) => !p.id || !Array.isArray(p.noteCards))
+            t.days.some((d) => d.items.some(placeNeedsNorm)) ||
+            t.wishlist.some(placeNeedsNorm)
         );
         if (needsNorm) {
           const { trips, activeTripId } = normalizeTripsCollection(

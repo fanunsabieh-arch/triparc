@@ -168,7 +168,7 @@ export const MapCanvas: React.FC<{
   const setSelectedDayId = useTripStore((s) => s.setSelectedDayId);
   const selectedPlaceId = useTripStore((s) => s.selectedPlaceId);
   const selectPlaceFromMap = useTripStore((s) => s.selectPlaceFromMap);
-  const openPlaceDrawer = useTripStore((s) => s.openPlaceDrawer);
+  const openPlaceDetail = useTripStore((s) => s.openPlaceDetail);
   const moveWishlistToDay = useTripStore((s) => s.moveWishlistToDay);
   const togglePlanB = useTripStore((s) => s.togglePlanB);
   const addDay = useTripStore((s) => s.addDay);
@@ -326,10 +326,11 @@ export const MapCanvas: React.FC<{
     const detailBtn = document.createElement('button');
     detailBtn.type = 'button';
     detailBtn.className =
-      'px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer';
-    detailBtn.textContent = '编辑详情';
+      'px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition cursor-pointer';
+    detailBtn.textContent = '查看详情';
     detailBtn.onclick = () => {
-      openPlaceDrawer(place.id);
+      popupRef.current?.remove();
+      openPlaceDetail(place.id);
     };
     btnRow.appendChild(detailBtn);
 

@@ -28,17 +28,23 @@ import {
   GripVertical,
   Check,
   X,
-  ChevronUp,
-  ChevronDown,
   ArrowUp,
   ArrowDown,
+  CheckCheck,
 } from 'lucide-react';
 import {
   NOTE_CARD_KIND_META,
   NoteCard,
   NoteCardKind,
+  ShoppingChecklistItem,
 } from '../types/trip';
-import { NOTE_CARD_KINDS, createNoteCard } from '../utils/noteCards';
+import {
+  NOTE_CARD_KINDS,
+  createNoteCard,
+  generateShoppingItemId,
+  mergeEditedBodyIntoShoppingItems,
+  normalizeSingleNoteCard,
+} from '../utils/noteCards';
 
 export const NoteCardKindIcon: React.FC<{
   kind: NoteCardKind;
@@ -58,137 +64,217 @@ export const NoteCardKindIcon: React.FC<{
 };
 
 // =============================================================================
-// 1. Inline Expanded Note Cards View (used inside expanded PlaceCard)
+// Interactive Line-by-Line Notebook Checklist inside a `shopping` NoteCard
 // =============================================================================
 
-interface NoteCardsInlineListProps {
-  cards: NoteCard[];
-  readOnly?: boolean;
-  onToggleShoppingDone: (cardId: string) => void;
-  onOpenEditor: () => void;
-  onCollapse: () => void;
+interface ShoppingChecklistBodyProps {
+  card: NoteCard;
+  readOnly: boolean;
+  onUpdateCard: (updated: NoteCard) => void;
 }
 
-export const NoteCardsInlineList: React.FC<NoteCardsInlineListProps> = ({
-  cards,
-  readOnly = false,
-  onToggleShoppingDone,
-  onOpenEditor,
-  onCollapse,
+const ShoppingChecklistBody: React.FC<ShoppingChecklistBodyProps> = ({
+  card,
+  readOnly,
+  onUpdateCard,
 }) => {
-  return (
-    <div
-      data-testid="place-note-cards-expanded"
-      className="mt-2 space-y-1.5"
-      onClick={(e) => e.stopPropagation()}
-    >
-      {cards.map((card) => {
-        const meta = NOTE_CARD_KIND_META[card.kind];
-        const isShopping = card.kind === 'shopping';
-        const isDone = isShopping && card.done;
+  const items: ShoppingChecklistItem[] = Array.isArray(card.items)
+    ? card.items
+    : [];
 
-        return (
-          <div
-            key={card.id}
-            data-note-card-id={card.id}
-            className={`rounded-xl border border-l-[3px] px-2.5 py-2 text-[11.5px] transition ${
-              meta.surfaceClass
-            } ${meta.stripeClass} ${isDone ? 'opacity-70' : ''}`}
-          >
-            <div className="flex items-start gap-2 min-w-0">
-              {isShopping ? (
+  const [newLineText, setNewLineText] = useState('');
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+
+  const commitItems = (nextItems: ShoppingChecklistItem[]) => {
+    onUpdateCard(
+      normalizeSingleNoteCard({
+        ...card,
+        kind: 'shopping',
+        items: nextItems,
+        done: nextItems.length > 0 ? nextItems.every((i) => i.done) : card.done,
+      })
+    );
+  };
+
+  const handleToggleItem = (itemId: string) => {
+    if (readOnly) return;
+    const nextItems = items.map((it) =>
+      it.id === itemId ? { ...it, done: !it.done } : it
+    );
+    commitItems(nextItems);
+  };
+
+  const handleAddLine = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (readOnly) return;
+    const trimmed = newLineText.trim();
+    if (!trimmed) return;
+    const nextItems: ShoppingChecklistItem[] = [
+      ...items,
+      { id: generateShoppingItemId(), text: trimmed, done: false },
+    ];
+    commitItems(nextItems);
+    setNewLineText('');
+  };
+
+  const handleDeleteLine = (itemId: string) => {
+    if (readOnly) return;
+    if (editingItemId === itemId) setEditingItemId(null);
+    commitItems(items.filter((it) => it.id !== itemId));
+  };
+
+  const startInlineEdit = (item: ShoppingChecklistItem) => {
+    if (readOnly) return;
+    setEditingItemId(item.id);
+    setEditingText(item.text);
+  };
+
+  const saveInlineEdit = (itemId: string) => {
+    const trimmed = editingText.trim();
+    setEditingItemId(null);
+    if (!trimmed) {
+      commitItems(items.filter((it) => it.id !== itemId));
+      return;
+    }
+    const existing = items.find((i) => i.id === itemId);
+    if (!existing || existing.text === trimmed) return;
+    commitItems(
+      items.map((it) => (it.id === itemId ? { ...it, text: trimmed } : it))
+    );
+  };
+
+  return (
+    <div className="mt-2 space-y-1">
+      {items.length === 0 ? (
+        <div className="text-xs text-slate-400 italic py-1">
+          清单为空，在下方直接添加要买的东西
+        </div>
+      ) : (
+        <ul
+          data-testid={`shopping-checklist-${card.id}`}
+          className="divide-y divide-slate-100/90"
+        >
+          {items.map((item) => {
+            const isEditingLine = editingItemId === item.id;
+            return (
+              <li
+                key={item.id}
+                data-shopping-item-id={item.id}
+                className="flex items-start gap-2 py-1.5 group/line min-w-0"
+              >
+                {/* Tactile Checkbox with generous tap padding */}
                 <button
                   type="button"
                   disabled={readOnly}
-                  data-testid={`shopping-done-toggle-${card.id}`}
-                  aria-label={isDone ? '取消已买标记' : '标记已买'}
-                  aria-pressed={isDone}
-                  onClick={() => onToggleShoppingDone(card.id)}
-                  className={`mt-0.5 w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition cursor-pointer disabled:cursor-default ${
-                    isDone
-                      ? 'bg-emerald-600 border-emerald-600 text-white'
-                      : 'bg-white border-pink-300 hover:border-pink-500 text-transparent'
-                  }`}
+                  data-testid={`shopping-item-check-${item.id}`}
+                  aria-label={item.done ? `取消勾选 ${item.text}` : `勾选 ${item.text}`}
+                  aria-pressed={item.done}
+                  onClick={() => handleToggleItem(item.id)}
+                  className="p-1 -m-1 mt-0 shrink-0 cursor-pointer disabled:cursor-default focus:outline-none"
                 >
-                  <Check className="w-3 h-3 stroke-[3]" />
-                </button>
-              ) : (
-                <span className={`mt-0.5 shrink-0 ${meta.iconClass}`}>
-                  <NoteCardKindIcon kind={card.kind} className="w-3.5 h-3.5" />
-                </span>
-              )}
-
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap">
                   <span
-                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium shrink-0 ${meta.badgeClass}`}
+                    className={`w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center transition ${
+                      item.done
+                        ? 'bg-emerald-600 border-emerald-600 text-white shadow-2xs'
+                        : 'bg-white border-pink-300 hover:border-pink-500 text-transparent'
+                    }`}
                   >
-                    {isShopping && (
-                      <ShoppingCart className="w-2.5 h-2.5 shrink-0" />
-                    )}
-                    {meta.shortLabel}
+                    <Check className="w-3.5 h-3.5 stroke-[3]" />
                   </span>
+                </button>
 
-                  {isDone && (
-                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-700 text-[10px] font-semibold shrink-0">
-                      <Check className="w-2.5 h-2.5" />
-                      已买
-                    </span>
-                  )}
-
-                  {card.title.trim() && (
-                    <span
-                      className={`font-bold text-slate-800 break-words ${
-                        isDone ? 'line-through text-slate-500' : ''
+                {/* Inline Editable Line Text */}
+                <div className="flex-1 min-w-0 pt-0.5">
+                  {isEditingLine ? (
+                    <input
+                      type="text"
+                      autoFocus
+                      data-testid={`shopping-item-edit-input-${item.id}`}
+                      value={editingText}
+                      onChange={(e) => setEditingText(e.target.value)}
+                      onBlur={() => saveInlineEdit(item.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          saveInlineEdit(item.id);
+                        } else if (e.key === 'Escape') {
+                          setEditingItemId(null);
+                        }
+                      }}
+                      className="w-full px-2 py-1 rounded-lg bg-white border border-indigo-400 text-[13px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={readOnly}
+                      data-testid={`shopping-item-text-${item.id}`}
+                      onClick={() => startInlineEdit(item)}
+                      title={readOnly ? undefined : '点击直接修改文字'}
+                      className={`w-full text-left text-[13.5px] leading-snug whitespace-pre-wrap break-words transition ${
+                        readOnly ? 'cursor-default' : 'cursor-text hover:text-indigo-700'
+                      } ${
+                        item.done
+                          ? 'line-through text-slate-400'
+                          : 'text-slate-800'
                       }`}
                     >
-                      {card.title.trim()}
-                    </span>
+                      {item.text}
+                    </button>
                   )}
                 </div>
 
-                {card.body && (
-                  <p
-                    className={`mt-1 text-[11.5px] leading-relaxed whitespace-pre-wrap break-words ${
-                      isDone
-                        ? 'line-through text-slate-500'
-                        : 'text-slate-700'
-                    }`}
+                {/* Delete Single Line */}
+                {!readOnly && !isEditingLine && (
+                  <button
+                    type="button"
+                    data-testid={`shopping-item-delete-${item.id}`}
+                    aria-label={`删除 ${item.text}`}
+                    title="删除此项"
+                    onClick={() => handleDeleteLine(item.id)}
+                    className="p-1.5 -mr-1 rounded-lg text-slate-300 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer shrink-0"
                   >
-                    {card.body}
-                  </p>
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 )}
-              </div>
-            </div>
-          </div>
-        );
-      })}
+              </li>
+            );
+          })}
+        </ul>
+      )}
 
-      <div className="flex items-center justify-between gap-2 pt-0.5">
-        <button
-          type="button"
-          onClick={onCollapse}
-          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+      {/* Quick Inline Add Line Input */}
+      {!readOnly && (
+        <form
+          onSubmit={handleAddLine}
+          data-testid={`shopping-quick-add-form-${card.id}`}
+          className="pt-2 flex items-center gap-1.5"
         >
-          <ChevronUp className="w-3.5 h-3.5" />
-          收起备注
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenEditor}
-          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50 transition cursor-pointer"
-        >
-          <Pencil className="w-3 h-3" />
-          {readOnly ? '查看详情' : '编辑 / 新增卡片'}
-        </button>
-      </div>
+          <input
+            type="text"
+            data-testid={`shopping-quick-add-input-${card.id}`}
+            value={newLineText}
+            onChange={(e) => setNewLineText(e.target.value)}
+            placeholder="+ 添加一项清单，回车保存..."
+            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-400"
+          />
+          <button
+            type="submit"
+            disabled={!newLineText.trim()}
+            data-testid={`shopping-quick-add-btn-${card.id}`}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-pink-600 hover:bg-pink-700 text-white text-xs font-semibold shadow-2xs transition cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            添加
+          </button>
+        </form>
+      )}
     </div>
   );
 };
 
 // =============================================================================
-// 2. Full Interactive Note Cards Editor (inside PlaceDetailDrawer)
+// Full Interactive Note Cards Editor (used in PlaceDetailPage & fallback drawer)
 // =============================================================================
 
 interface CardFormState {
@@ -214,7 +300,6 @@ const CardFormPanel: React.FC<CardFormPanelProps> = ({
   const [kind, setKind] = useState<NoteCardKind>(initial.kind);
   const [title, setTitle] = useState(initial.title);
   const [body, setBody] = useState(initial.body);
-  const [done, setDone] = useState(initial.done);
 
   const canSave = title.trim().length > 0 || body.trim().length > 0;
 
@@ -225,7 +310,7 @@ const CardFormPanel: React.FC<CardFormPanelProps> = ({
       kind,
       title: title.trim(),
       body,
-      done: kind === 'shopping' ? done : false,
+      done: kind === 'shopping' ? initial.done : false,
     });
   };
 
@@ -233,7 +318,7 @@ const CardFormPanel: React.FC<CardFormPanelProps> = ({
     <form
       onSubmit={handleSave}
       data-testid="note-card-form"
-      className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2.5"
+      className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-2.5"
     >
       {/* Kind Picker */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
@@ -246,10 +331,10 @@ const CardFormPanel: React.FC<CardFormPanelProps> = ({
               type="button"
               data-testid={`note-card-kind-${k}`}
               onClick={() => setKind(k)}
-              className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border text-[11px] font-medium transition cursor-pointer ${
+              className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl border text-xs font-medium transition cursor-pointer ${
                 active
                   ? 'border-indigo-500 bg-white text-indigo-800 shadow-2xs ring-1 ring-indigo-500/20'
-                  : 'border-slate-200 bg-white/70 text-slate-600 hover:bg-white'
+                  : 'border-slate-200 bg-white/80 text-slate-600 hover:bg-white'
               }`}
             >
               <NoteCardKindIcon
@@ -270,14 +355,14 @@ const CardFormPanel: React.FC<CardFormPanelProps> = ({
         onChange={(e) => setTitle(e.target.value)}
         placeholder={
           kind === 'shopping'
-            ? '标题（可选，如：Olive Young 必买清单）'
+            ? '标题（可选，如：Olive Young 弘大必买清单）'
             : kind === 'tip'
-              ? '标题（可选，如：预约 / 排队提醒）'
+              ? '标题（可选，如：退税 / 预约提醒）'
               : kind === 'transport'
                 ? '标题（可选，如：地铁出口与换乘）'
                 : '标题（可选，如：拍照机位 / 必点菜）'
         }
-        className="w-full px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+        className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
       />
 
       {/* Body Textarea */}
@@ -288,26 +373,20 @@ const CardFormPanel: React.FC<CardFormPanelProps> = ({
         onChange={(e) => setBody(e.target.value)}
         placeholder={
           kind === 'shopping'
-            ? '写下要买的东西，支持换行分条目...'
+            ? '每行一项，保存后自动生成逐行可勾选清单：\nTorriden 玻尿酸精华\nMediheal 棉片\nUNOVE 护发精油'
             : '写下详细备注，支持多行换行...'
         }
-        className="w-full px-3 py-2 rounded-lg bg-white border border-slate-200 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 resize-y"
+        className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 resize-y"
       />
 
-      {/* Shopping Done Toggle + Actions */}
+      {/* Actions */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         {kind === 'shopping' ? (
-          <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={done}
-              onChange={(e) => setDone(e.target.checked)}
-              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-            />
-            <span>已购买</span>
-          </label>
+          <span className="text-[11px] text-pink-700/80">
+            每行会自动拆成独立可勾划清单项
+          </span>
         ) : (
-          <span className="text-[10.5px] text-slate-400">
+          <span className="text-[11px] text-slate-400">
             保存后自动同步云端与兼容摘要
           </span>
         )}
@@ -316,18 +395,18 @@ const CardFormPanel: React.FC<CardFormPanelProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-[11px] font-medium transition cursor-pointer"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-xs font-medium transition cursor-pointer"
           >
-            <X className="w-3 h-3" />
+            <X className="w-3.5 h-3.5" />
             取消
           </button>
           <button
             type="submit"
             disabled={!canSave}
             data-testid="note-card-submit-btn"
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold shadow-2xs transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-2xs transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
-            <Check className="w-3 h-3" />
+            <Check className="w-3.5 h-3.5" />
             {submitLabel}
           </button>
         </div>
@@ -346,7 +425,8 @@ interface SortableNoteCardItemProps {
   onSaveEdit: (values: CardFormState) => void;
   onCancelEdit: () => void;
   onDelete: () => void;
-  onToggleDone: () => void;
+  onUpdateCard: (updated: NoteCard) => void;
+  onToggleWholeCardDone: () => void;
   onMoveByOffset: (delta: -1 | 1) => void;
 }
 
@@ -360,7 +440,8 @@ const SortableNoteCardItem: React.FC<SortableNoteCardItemProps> = ({
   onSaveEdit,
   onCancelEdit,
   onDelete,
-  onToggleDone,
+  onUpdateCard,
+  onToggleWholeCardDone,
   onMoveByOffset,
 }) => {
   const {
@@ -400,143 +481,164 @@ const SortableNoteCardItem: React.FC<SortableNoteCardItemProps> = ({
 
   const meta = NOTE_CARD_KIND_META[card.kind];
   const isShopping = card.kind === 'shopping';
-  const isDone = isShopping && card.done;
+  const shopItems = isShopping && Array.isArray(card.items) ? card.items : [];
+  const shopDoneCount = shopItems.filter((i) => i.done).length;
+  const isCardDone =
+    isShopping &&
+    (shopItems.length > 0 ? shopDoneCount === shopItems.length : card.done);
 
   return (
-    <div
+    <article
       ref={setNodeRef}
       style={style}
+      data-note-card-id={card.id}
       data-drawer-note-card-id={card.id}
-      className={`rounded-xl border border-l-[3.5px] p-2.5 transition ${
-        meta.surfaceClass
-      } ${meta.stripeClass} ${
-        isDragging ? 'opacity-50 shadow-lg ring-2 ring-indigo-400' : ''
-      } ${isDone ? 'opacity-75' : ''}`}
+      className={`rounded-2xl border border-l-[4px] bg-white shadow-2xs p-3.5 transition ${
+        meta.stripeClass
+      } ${
+        isCardDone ? 'border-emerald-200/90 bg-emerald-50/20' : 'border-slate-200/90'
+      } ${isDragging ? 'opacity-55 shadow-xl ring-2 ring-indigo-400' : ''}`}
     >
-      <div className="flex items-start gap-1.5 min-w-0">
-        {/* Drag Handle */}
-        {!readOnly && (
-          <button
-            type="button"
-            {...attributes}
-            {...listeners}
-            aria-label="拖动排序备注卡片"
-            title="按住拖动排序"
-            className="mt-0.5 p-1 -ml-1 rounded text-slate-300 hover:text-slate-600 hover:bg-white/80 cursor-grab active:cursor-grabbing touch-none shrink-0"
-          >
-            <GripVertical className="w-3.5 h-3.5" />
-          </button>
-        )}
-
-        {/* Shopping Checkbox OR Kind Icon */}
-        {isShopping ? (
-          <button
-            type="button"
-            disabled={readOnly}
-            data-testid={`drawer-shopping-done-${card.id}`}
-            aria-label={isDone ? '取消已买' : '标记已买'}
-            aria-pressed={isDone}
-            onClick={onToggleDone}
-            className={`mt-0.5 w-4.5 h-4.5 rounded-md border flex items-center justify-center shrink-0 transition cursor-pointer disabled:cursor-default ${
-              isDone
-                ? 'bg-emerald-600 border-emerald-600 text-white'
-                : 'bg-white border-pink-300 hover:border-pink-500 text-transparent'
-            }`}
-          >
-            <Check className="w-3 h-3 stroke-[3]" />
-          </button>
-        ) : (
-          <span className={`mt-1 shrink-0 ${meta.iconClass}`}>
-            <NoteCardKindIcon kind={card.kind} className="w-3.5 h-3.5" />
-          </span>
-        )}
-
-        {/* Card Content */}
-        <div className="flex-1 min-w-0">
-          <div className="flex items-start justify-between gap-1.5">
-            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-              <span
-                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${meta.badgeClass}`}
-              >
-                {isShopping && <ShoppingCart className="w-2.5 h-2.5" />}
-                {meta.label}
-              </span>
-              {isDone && (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-semibold shrink-0">
-                  <Check className="w-2.5 h-2.5" />
-                  已买
-                </span>
-              )}
-            </div>
-
-            {!readOnly && (
-              <div className="flex items-center gap-0.5 shrink-0">
-                {total > 1 && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={index === 0}
-                      onClick={() => onMoveByOffset(-1)}
-                      title="上移卡片"
-                      className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-white/80 disabled:opacity-30 cursor-pointer disabled:cursor-default"
-                    >
-                      <ArrowUp className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={index === total - 1}
-                      onClick={() => onMoveByOffset(1)}
-                      title="下移卡片"
-                      className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-white/80 disabled:opacity-30 cursor-pointer disabled:cursor-default"
-                    >
-                      <ArrowDown className="w-3 h-3" />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  data-testid={`edit-note-card-${card.id}`}
-                  onClick={onStartEdit}
-                  title="编辑卡片"
-                  className="p-1 rounded-md text-slate-400 hover:text-indigo-600 hover:bg-white/80 transition cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  data-testid={`delete-note-card-${card.id}`}
-                  onClick={onDelete}
-                  title="删除卡片"
-                  className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-white/80 transition cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {card.title.trim() && (
-            <div
-              className={`mt-1 text-xs font-bold break-words ${
-                isDone ? 'line-through text-slate-500' : 'text-slate-900'
-              }`}
+      {/* Card Header Row */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+          {!readOnly && (
+            <button
+              type="button"
+              {...attributes}
+              {...listeners}
+              aria-label="拖动排序备注卡片"
+              title="按住拖动排序"
+              className="p-1 -ml-1.5 rounded-lg text-slate-300 hover:text-slate-600 hover:bg-slate-100 cursor-grab active:cursor-grabbing touch-none shrink-0"
             >
-              {card.title.trim()}
-            </div>
+              <GripVertical className="w-4 h-4" />
+            </button>
           )}
 
-          {card.body && (
-            <p
-              className={`mt-1 text-xs leading-relaxed whitespace-pre-wrap break-words ${
-                isDone ? 'line-through text-slate-500' : 'text-slate-700'
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold shrink-0 ${meta.badgeClass}`}
+          >
+            <NoteCardKindIcon kind={card.kind} className="w-3 h-3 shrink-0" />
+            {meta.label}
+          </span>
+
+          {isShopping && shopItems.length > 0 && (
+            <span
+              data-testid={`shopping-progress-${card.id}`}
+              className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg text-[11px] font-semibold tabular-nums shrink-0 ${
+                isCardDone
+                  ? 'bg-emerald-100 text-emerald-700'
+                  : 'bg-slate-100 text-slate-600'
               }`}
             >
-              {card.body}
-            </p>
+              {isCardDone && <Check className="w-3 h-3" />}
+              {shopDoneCount}/{shopItems.length}
+              {isCardDone ? ' 已买完' : ''}
+            </span>
+          )}
+
+          {isShopping && shopItems.length === 0 && isCardDone && (
+            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-700 text-[11px] font-semibold shrink-0">
+              <Check className="w-3 h-3" />
+              已买
+            </span>
           )}
         </div>
+
+        {/* Card Action Buttons */}
+        {!readOnly && (
+          <div className="flex items-center gap-0.5 shrink-0">
+            {isShopping && (
+              <button
+                type="button"
+                data-testid={`shopping-card-done-btn-${card.id}`}
+                onClick={onToggleWholeCardDone}
+                title={isCardDone ? '取消整卡完成' : '一键标记整卡已买完'}
+                className={`inline-flex items-center gap-0.5 px-2 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
+                  isCardDone
+                    ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                    : 'text-slate-400 hover:text-emerald-700 hover:bg-emerald-50'
+                }`}
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {isCardDone ? '取消全选' : '全选'}
+                </span>
+              </button>
+            )}
+
+            {total > 1 && (
+              <>
+                <button
+                  type="button"
+                  disabled={index === 0}
+                  onClick={() => onMoveByOffset(-1)}
+                  title="上移卡片"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={index === total - 1}
+                  onClick={() => onMoveByOffset(1)}
+                  title="下移卡片"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              data-testid={`edit-note-card-${card.id}`}
+              onClick={onStartEdit}
+              title="编辑卡片"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              data-testid={`delete-note-card-${card.id}`}
+              onClick={onDelete}
+              title="删除卡片"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
-    </div>
+
+      {/* Card Title */}
+      {card.title.trim() && (
+        <h4
+          className={`mt-2 text-sm font-bold leading-snug break-words ${
+            isCardDone ? 'line-through text-slate-400' : 'text-slate-900'
+          }`}
+        >
+          {card.title.trim()}
+        </h4>
+      )}
+
+      {/* Body: Live Line-by-Line Checklist for Shopping OR Spacious Multi-line Text for Others */}
+      {isShopping ? (
+        <ShoppingChecklistBody
+          card={card}
+          readOnly={readOnly}
+          onUpdateCard={onUpdateCard}
+        />
+      ) : (
+        card.body && (
+          <p className="mt-2 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words text-slate-700">
+            {card.body}
+          </p>
+        )
+      )}
+    </article>
   );
 };
 
@@ -584,36 +686,64 @@ export const NoteCardsEditor: React.FC<NoteCardsEditorProps> = ({
     setAddingKind(null);
   };
 
-  const handleUpdateCard = (cardId: string, values: CardFormState) => {
+  const handleSaveCardEdit = (cardId: string, values: CardFormState) => {
     onChange(
-      cards.map((c) =>
-        c.id === cardId
-          ? {
-              ...c,
-              kind: values.kind,
-              title: values.title,
-              body: values.body,
-              done: values.kind === 'shopping' ? values.done : false,
-            }
-          : c
-      )
+      cards.map((c) => {
+        if (c.id !== cardId) return c;
+        if (values.kind === 'shopping') {
+          const mergedItems = mergeEditedBodyIntoShoppingItems(
+            values.body,
+            c.items,
+            c.id,
+            values.done
+          );
+          return normalizeSingleNoteCard({
+            id: c.id,
+            kind: 'shopping',
+            title: values.title,
+            body: values.body,
+            done: values.done,
+            items: mergedItems,
+          });
+        }
+        return normalizeSingleNoteCard({
+          id: c.id,
+          kind: values.kind,
+          title: values.title,
+          body: values.body,
+          done: false,
+        });
+      })
     );
     setEditingCardId(null);
+  };
+
+  const handleDirectUpdateCard = (updated: NoteCard) => {
+    onChange(cards.map((c) => (c.id === updated.id ? updated : c)));
+  };
+
+  const handleToggleWholeCardDone = (cardId: string) => {
+    onChange(
+      cards.map((c) => {
+        if (c.id !== cardId || c.kind !== 'shopping') return c;
+        const items = Array.isArray(c.items) ? c.items : [];
+        if (items.length > 0) {
+          const currentlyAllDone = items.every((i) => i.done);
+          const nextDone = !currentlyAllDone;
+          return normalizeSingleNoteCard({
+            ...c,
+            done: nextDone,
+            items: items.map((i) => ({ ...i, done: nextDone })),
+          });
+        }
+        return { ...c, done: !c.done };
+      })
+    );
   };
 
   const handleDeleteCard = (cardId: string) => {
     onChange(cards.filter((c) => c.id !== cardId));
     if (editingCardId === cardId) setEditingCardId(null);
-  };
-
-  const handleToggleDone = (cardId: string) => {
-    onChange(
-      cards.map((c) =>
-        c.id === cardId && c.kind === 'shopping'
-          ? { ...c, done: !c.done }
-          : c
-      )
-    );
   };
 
   const handleMoveByOffset = (index: number, delta: -1 | 1) => {
@@ -623,13 +753,13 @@ export const NoteCardsEditor: React.FC<NoteCardsEditorProps> = ({
   };
 
   return (
-    <div data-testid="note-cards-editor" className="space-y-2.5">
-      {/* Header Row */}
+    <div data-testid="note-cards-editor" className="space-y-3">
+      {/* Section Header */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <StickyNote className="w-3.5 h-3.5 text-indigo-500" />
-          <span className="font-semibold text-slate-700">备注卡片</span>
-          <span className="px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-medium tabular-nums">
+        <div className="flex items-center gap-2">
+          <StickyNote className="w-4 h-4 text-indigo-500" />
+          <h3 className="text-sm font-bold text-slate-900">备注卡片</h3>
+          <span className="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-600 text-[11px] font-semibold tabular-nums">
             {cards.length} 张
           </span>
         </div>
@@ -640,9 +770,9 @@ export const NoteCardsEditor: React.FC<NoteCardsEditorProps> = ({
             data-testid="add-note-card-btn"
             onClick={() => {
               setEditingCardId(null);
-              setAddingKind(addingKind ? null : 'note');
+              setAddingKind(addingKind ? null : 'shopping');
             }}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-semibold transition cursor-pointer"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-2xs transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             新增卡片
@@ -650,7 +780,7 @@ export const NoteCardsEditor: React.FC<NoteCardsEditorProps> = ({
         )}
       </div>
 
-      {/* Add Form */}
+      {/* Add Card Form */}
       {addingKind && !readOnly && (
         <CardFormPanel
           initial={{ kind: addingKind, title: '', body: '', done: false }}
@@ -663,12 +793,12 @@ export const NoteCardsEditor: React.FC<NoteCardsEditorProps> = ({
       {/* Cards List or Quick-Start Empty State */}
       {cards.length === 0 ? (
         !addingKind && (
-          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-3 text-center space-y-2">
-            <div className="text-[11px] text-slate-500">
-              还没有备注卡片，按类别拆分备注与购物清单更清晰：
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-5 text-center space-y-3">
+            <div className="text-xs text-slate-500">
+              还没有备注卡片，点击下方按类型记一笔（购物清单支持逐行勾划）：
             </div>
             {!readOnly && (
-              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+              <div className="flex items-center justify-center gap-2 flex-wrap">
                 {NOTE_CARD_KINDS.map((k) => {
                   const meta = NOTE_CARD_KIND_META[k];
                   return (
@@ -677,13 +807,13 @@ export const NoteCardsEditor: React.FC<NoteCardsEditorProps> = ({
                       type="button"
                       data-testid={`quick-add-kind-${k}`}
                       onClick={() => setAddingKind(k)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 hover:text-indigo-700 text-[11px] font-medium text-slate-600 transition cursor-pointer shadow-2xs"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-700 text-xs font-medium text-slate-700 transition cursor-pointer"
                     >
                       <NoteCardKindIcon
                         kind={k}
-                        className={`w-3 h-3 ${meta.iconClass}`}
+                        className={`w-3.5 h-3.5 ${meta.iconClass}`}
                       />
-                      +{meta.shortLabel}
+                      +{meta.label}
                     </button>
                   );
                 })}
@@ -701,7 +831,7 @@ export const NoteCardsEditor: React.FC<NoteCardsEditorProps> = ({
             items={cards.map((c) => c.id)}
             strategy={verticalListSortingStrategy}
           >
-            <div className="space-y-2">
+            <div className="space-y-3">
               {cards.map((card, index) => (
                 <SortableNoteCardItem
                   key={card.id}
@@ -714,10 +844,11 @@ export const NoteCardsEditor: React.FC<NoteCardsEditorProps> = ({
                     setAddingKind(null);
                     setEditingCardId(card.id);
                   }}
-                  onSaveEdit={(vals) => handleUpdateCard(card.id, vals)}
+                  onSaveEdit={(vals) => handleSaveCardEdit(card.id, vals)}
                   onCancelEdit={() => setEditingCardId(null)}
                   onDelete={() => handleDeleteCard(card.id)}
-                  onToggleDone={() => handleToggleDone(card.id)}
+                  onUpdateCard={handleDirectUpdateCard}
+                  onToggleWholeCardDone={() => handleToggleWholeCardDone(card.id)}
                   onMoveByOffset={(delta) => handleMoveByOffset(index, delta)}
                 />
               ))}
@@ -728,5 +859,3 @@ export const NoteCardsEditor: React.FC<NoteCardsEditorProps> = ({
     </div>
   );
 };
-
-export { ChevronDown, ChevronUp };

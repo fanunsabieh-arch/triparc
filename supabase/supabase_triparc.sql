@@ -200,6 +200,15 @@ declare
   v_card_body text;
   v_card_kind text;
   v_card_done boolean;
+  v_shop_items jsonb;
+  v_sitem jsonb;
+  v_sitem_id text;
+  v_sitem_text text;
+  v_sitem_done boolean;
+  v_shop_body_parts text[];
+  v_shop_all_done boolean;
+  v_shop_count int;
+  v_line text;
   v_notes_parts text[];
   v_final_notes text;
 begin
@@ -247,15 +256,111 @@ begin
           else false
         end;
 
-        v_cards := v_cards || jsonb_build_array(
-          jsonb_build_object(
-            'id', v_card_id,
-            'title', v_card_title,
-            'body', v_card_body,
-            'kind', v_card_kind,
-            'done', v_card_done
-          )
-        );
+        if v_card_kind = 'shopping' then
+          v_shop_items := '[]'::jsonb;
+          v_shop_body_parts := array[]::text[];
+          v_shop_all_done := true;
+          v_shop_count := 0;
+
+          if (v_card ? 'items') and jsonb_typeof(v_card->'items') = 'array' then
+            for v_sitem in
+              select value from jsonb_array_elements(v_card->'items')
+            loop
+              if v_sitem is null or jsonb_typeof(v_sitem) <> 'object' then
+                continue;
+              end if;
+              v_sitem_text := coalesce(v_sitem->>'text', '');
+              if btrim(v_sitem_text) = '' then
+                continue;
+              end if;
+              v_sitem_id := nullif(btrim(coalesce(v_sitem->>'id', '')), '');
+              if v_sitem_id is null then
+                v_sitem_id := 'si-' || left(replace(gen_random_uuid()::text, '-', ''), 8);
+              end if;
+              v_sitem_done := case
+                when jsonb_typeof(v_sitem->'done') = 'boolean' then (v_sitem->>'done')::boolean
+                else false
+              end;
+
+              v_shop_count := v_shop_count + 1;
+              if not v_sitem_done then
+                v_shop_all_done := false;
+              end if;
+
+              v_shop_items := v_shop_items || jsonb_build_array(
+                jsonb_build_object(
+                  'id', v_sitem_id,
+                  'text', v_sitem_text,
+                  'done', v_sitem_done
+                )
+              );
+              v_shop_body_parts := array_append(v_shop_body_parts, btrim(v_sitem_text));
+            end loop;
+          elsif btrim(v_card_body) <> '' then
+            for v_line in
+              select unnest(regexp_split_to_array(v_card_body, E'\\r?\\n'))
+            loop
+              v_line := btrim(coalesce(v_line, ''));
+              if v_line = '' then
+                continue;
+              end if;
+              v_sitem_done := v_card_done;
+              v_sitem_text := v_line;
+
+              if v_line ~ '^([-*•][[:space:]]*)?\[[xX]\][[:space:]]*.+$' then
+                v_sitem_done := true;
+                v_sitem_text := btrim(regexp_replace(v_line, '^([-*•][[:space:]]*)?\[[xX]\][[:space:]]*', ''));
+              elsif v_line ~ '^([-*•][[:space:]]*)?\[[[:space:]]\][[:space:]]*.+$' then
+                v_sitem_done := false;
+                v_sitem_text := btrim(regexp_replace(v_line, '^([-*•][[:space:]]*)?\[[[:space:]]\][[:space:]]*', ''));
+              end if;
+
+              if v_sitem_text = '' then
+                continue;
+              end if;
+
+              v_shop_count := v_shop_count + 1;
+              if not v_sitem_done then
+                v_shop_all_done := false;
+              end if;
+
+              v_shop_items := v_shop_items || jsonb_build_array(
+                jsonb_build_object(
+                  'id', 'si-' || left(v_card_id, 16) || '-' || v_shop_count::text,
+                  'text', v_sitem_text,
+                  'done', v_sitem_done
+                )
+              );
+              v_shop_body_parts := array_append(v_shop_body_parts, v_sitem_text);
+            end loop;
+          end if;
+
+          if v_shop_count > 0 then
+            v_card_body := array_to_string(v_shop_body_parts, E'\n');
+            v_card_done := v_shop_all_done;
+          end if;
+
+          v_cards := v_cards || jsonb_build_array(
+            jsonb_build_object(
+              'id', v_card_id,
+              'title', v_card_title,
+              'body', v_card_body,
+              'kind', 'shopping',
+              'done', v_card_done,
+              'items', v_shop_items
+            )
+          );
+        else
+          v_cards := v_cards || jsonb_build_array(
+            jsonb_build_object(
+              'id', v_card_id,
+              'title', v_card_title,
+              'body', v_card_body,
+              'kind', v_card_kind,
+              'done', false
+            )
+          );
+        end if;
 
         if btrim(v_card_body) <> '' then
           v_notes_parts := array_append(v_notes_parts, v_card_body);

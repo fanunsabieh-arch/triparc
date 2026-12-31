@@ -162,9 +162,29 @@ export const PrintItineraryView: React.FC = () => {
                                         {card.title.trim()}
                                       </span>
                                     )}
-                                    <span className="whitespace-pre-wrap break-words">
-                                      {card.body}
-                                    </span>
+                                    {card.kind === 'shopping' &&
+                                    Array.isArray(card.items) &&
+                                    card.items.length > 0 ? (
+                                      <ul className="mt-0.5 space-y-0.5 pl-1">
+                                        {card.items.map((it) => (
+                                          <li
+                                            key={it.id}
+                                            className={
+                                              it.done
+                                                ? 'line-through text-slate-400'
+                                                : ''
+                                            }
+                                          >
+                                            {it.done ? '☑ ' : '☐ '}
+                                            {it.text}
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    ) : (
+                                      <span className="whitespace-pre-wrap break-words">
+                                        {card.body}
+                                      </span>
+                                    )}
                                   </div>
                                 ))}
                               </div>

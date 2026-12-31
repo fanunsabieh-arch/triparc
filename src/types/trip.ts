@@ -12,12 +12,20 @@ export type BookingStatus = 'none' | 'todo' | 'booked';
 
 export type NoteCardKind = 'note' | 'shopping' | 'tip' | 'transport';
 
+export interface ShoppingChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
 export interface NoteCard {
   id: string;
   title: string;
   body: string;
   kind: NoteCardKind;
   done: boolean;
+  /** Line-by-line interactive checklist items for `kind === 'shopping'` cards */
+  items?: ShoppingChecklistItem[];
 }
 
 export type TransitMode = 'walk' | 'transit' | 'drive' | 'flight';

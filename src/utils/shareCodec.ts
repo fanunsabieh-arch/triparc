@@ -24,8 +24,10 @@ import {
 import {
   NOTE_CARD_KINDS,
   generateNoteCardId,
+  generateShoppingItemId,
   getPlaceNoteCards,
   normalizePlaceNoteFields,
+  normalizeSingleNoteCard,
   serializeNoteCardsToLegacyNotes,
 } from './noteCards';
 import { generateId, generateTripUuid } from '../store/useTripStore';
@@ -107,7 +109,9 @@ type TripTupleV2 = [
 //   routeGeoJson, and default exchange rates are omitted and restored on decode.
 // =============================================================================
 
-type CardTupleV3 = [number, string] | [number, string, string];
+type ShoppingItemTupleV3 = string | [string, 1];
+type CardBodySlotV3 = string | ShoppingItemTupleV3[];
+type CardTupleV3 = [number, CardBodySlotV3] | [number, CardBodySlotV3, string];
 type PlaceTupleV3 = Array<string | number | CardTupleV3[]>;
 
 function packLiteNoteSummary(place: PlaceItem): string {
@@ -151,7 +155,21 @@ function packNoteSlotV3(
     const kIdx = Math.max(0, NOTE_CARD_KINDS.indexOf(card.kind));
     const meta = (kIdx & 0x7) | (card.done ? 8 : 0);
     const title = card.title.trim();
-    return title ? [meta, card.body, title] : [meta, card.body];
+
+    let bodySlot: CardBodySlotV3 = card.body;
+    if (
+      card.kind === 'shopping' &&
+      Array.isArray(card.items) &&
+      card.items.length > 0
+    ) {
+      // Compact checklist tuple: unchecked -> string, checked -> [text, 1]
+      const packedItems: ShoppingItemTupleV3[] = card.items.map((it) =>
+        it.done ? [it.text, 1] : it.text
+      );
+      bodySlot = packedItems;
+    }
+
+    return title ? [meta, bodySlot, title] : [meta, bodySlot];
   });
 }
 
@@ -166,15 +184,51 @@ function unpackNoteSlotV3(
       const meta = Number(entry[0] ?? 0);
       const kind: NoteCardKind = NOTE_CARD_KINDS[meta & 0x7] ?? 'note';
       const done = (meta & 8) === 8;
-      const body = entry[1] !== undefined && entry[1] !== null ? String(entry[1]) : '';
-      const title = entry[2] !== undefined && entry[2] !== null ? String(entry[2]) : '';
-      cards.push({
-        id: generateNoteCardId(),
-        title,
-        body,
-        kind,
-        done,
-      });
+      const title =
+        entry[2] !== undefined && entry[2] !== null ? String(entry[2]) : '';
+
+      if (kind === 'shopping' && Array.isArray(entry[1])) {
+        const items = entry[1]
+          .map((rawIt) => {
+            if (typeof rawIt === 'string') {
+              return { id: generateShoppingItemId(), text: rawIt, done: false };
+            }
+            if (Array.isArray(rawIt) && rawIt[0] !== undefined) {
+              return {
+                id: generateShoppingItemId(),
+                text: String(rawIt[0]),
+                done: Number(rawIt[1]) === 1,
+              };
+            }
+            return null;
+          })
+          .filter(
+            (x): x is { id: string; text: string; done: boolean } =>
+              x !== null && x.text.trim().length > 0
+          );
+        cards.push(
+          normalizeSingleNoteCard({
+            id: generateNoteCardId(),
+            title,
+            body: '',
+            kind: 'shopping',
+            done,
+            items,
+          })
+        );
+      } else {
+        const body =
+          entry[1] !== undefined && entry[1] !== null ? String(entry[1]) : '';
+        cards.push(
+          normalizeSingleNoteCard({
+            id: generateNoteCardId(),
+            title,
+            body,
+            kind,
+            done,
+          })
+        );
+      }
     }
     return {
       noteCards: cards,

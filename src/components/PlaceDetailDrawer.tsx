@@ -36,6 +36,7 @@ const STAY_PRESETS = [30, 45, 60, 90, 120, 180];
 export const PlaceDetailDrawer: React.FC = () => {
   const trip = useActiveTrip();
   const sharedPreviewTrip = useTripStore((s) => s.sharedPreviewTrip);
+  const viewingPlaceId = useTripStore((s) => s.viewingPlaceId);
   const editingPlaceId = useTripStore((s) => s.editingPlaceId);
   const openPlaceDrawer = useTripStore((s) => s.openPlaceDrawer);
   const updatePlace = useTripStore((s) => s.updatePlace);
@@ -528,14 +529,20 @@ export const PlaceDetailDrawer: React.FC = () => {
             </div>
           </div>
 
-          {/* Structured Note Cards Editor (replaces single plain-text notes textarea) */}
-          <NoteCardsEditor
-            cards={getPlaceNoteCards(place)}
-            readOnly={Boolean(sharedPreviewTrip)}
-            onChange={(nextCards) =>
-              updatePlace(place!.id, { noteCards: nextCards })
-            }
-          />
+          {/* Note Cards Editor (shown when opened directly from list; when opened from full-screen Detail Page, edit cards directly on the Detail Page) */}
+          {viewingPlaceId === place.id ? (
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-500">
+              备注卡片与购物清单已移至「地点详情页」直接记事本式编辑与逐行勾划，点下方「完成」即可返回详情页继续操作。
+            </div>
+          ) : (
+            <NoteCardsEditor
+              cards={getPlaceNoteCards(place)}
+              readOnly={Boolean(sharedPreviewTrip)}
+              onChange={(nextCards) =>
+                updatePlace(place!.id, { noteCards: nextCards })
+              }
+            />
+          )}
 
           {/* Coordinates */}
           <div>

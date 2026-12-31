@@ -1,4 +1,4 @@
-const CACHE_NAME = 'triparc-shell-v5';
+const CACHE_NAME = 'triparc-shell-v6';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

@@ -299,11 +299,30 @@ export function generateTripMarkdown(trip: Trip): string {
             lines.push(`- **备注卡片**（${placeCards.length} 张）：`);
             placeCards.forEach((card) => {
               const kindLabel = NOTE_CARD_KIND_META[card.kind].shortLabel;
-              const checkMark =
-                card.kind === 'shopping' ? (card.done ? '[x] ' : '[ ] ') : '';
-              const titlePart = card.title.trim() ? `**${card.title.trim()}**：` : '';
-              const bodyPart = card.body.trim().replace(/\r?\n/g, ' / ');
-              lines.push(`  - ${checkMark}[${kindLabel}] ${titlePart}${bodyPart}`);
+              const titlePart = card.title.trim() ? `**${card.title.trim()}**` : '';
+              if (
+                card.kind === 'shopping' &&
+                Array.isArray(card.items) &&
+                card.items.length > 0
+              ) {
+                lines.push(
+                  `  - [${kindLabel}]${titlePart ? ` ${titlePart}` : ''}${
+                    card.done ? '（已买完）' : ''
+                  }`
+                );
+                card.items.forEach((it) => {
+                  lines.push(`    - [${it.done ? 'x' : ' '}] ${it.text}`);
+                });
+              } else {
+                const checkMark =
+                  card.kind === 'shopping' ? (card.done ? '[x] ' : '[ ] ') : '';
+                const bodyPart = card.body.trim().replace(/\r?\n/g, ' / ');
+                lines.push(
+                  `  - ${checkMark}[${kindLabel}] ${
+                    titlePart ? `${titlePart}：` : ''
+                  }${bodyPart}`
+                );
+              }
             });
           }
         } else if (place.notes) {
